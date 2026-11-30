@@ -1383,3 +1383,67 @@ body.live-mode-active .fab-cluster {
 }
 .sym-bar-left { background: #38BDF8; }
 .sym-bar-right { background: #14B8A6; }
+
+/* ==========================================================================
+   V4 UPGRADES: Locked Collapsible Sessions, Quick Activity, Widget Controls
+   ========================================================================== */
+.widget-ctrl-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.session-card-v4 {
+  background: linear-gradient(135deg, rgba(34, 197, 94, 0.11), rgba(30, 41, 59, 0.96));
+  border: 1px solid rgba(34, 197, 94, 0.35);
+  border-radius: var(--radius-md);
+  margin-bottom: 12px;
+  overflow: hidden;
+}
+
+.session-card-v4.activity-card {
+  background: linear-gradient(135deg, rgba(249, 115, 22, 0.13), rgba(30, 41, 59, 0.96));
+  border-color: rgba(249, 115, 22, 0.38);
+}
+
+.session-card-head {
+  padding: 12px 14px;
+  cursor: pointer;
+}
+
+.session-card-body {
+  border-top: 1px solid rgba(148, 163, 184, 0.14);
+  background: rgba(11, 18, 32, 0.45);
+  padding: 10px 14px;
+}
+
+.session-locked-ex {
+  padding: 8px 0;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.08);
+}
+
+.session-locked-ex:last-child {
+  border-bottom: none;
+}
+
+.atlas-load-strip {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.atlas-load-box {
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  padding: 7px 6px;
+  text-align: center;
+}
+
+.atlas-load-box strong {
+  display: block;
+  font-size: 13.5px;
+  color: var(--accent);
+}

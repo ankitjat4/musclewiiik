@@ -1,14 +1,20 @@
 /* ==========================================================================
-   KineticOS — Main Application Controller v3 (app.js)
-   Live Focus Mode + Inline Steppers + Stored Sessions + 2-Level FitNotes Routines
-   + Full CRUD Audit + L/R Symmetry + AI Data Extraction Matrix + Live Status
+   KineticOS — Main Application Controller v4 (app.js)
+   Locked Collapsible Sessions (Zero Doubling) · Direct Widget Edit/Hide
+   Auto-Recorded Session Time · Android Back-Swipe Stack · Enter-Key Fix
+   Persistent Live Workout · Athletic Quick Activity · Toggleable Subtabs
+   Actionable Atlas Graph Links · Standalone AI System Manual
    ========================================================================== */
 
 (function (global) {
   'use strict';
 
+  const ACTIVE_WK_KEY = 'kineticos_active_workout_v4';
+
   const AppState = {
     view: 'log',
+    navHistory: ['log'],
+    lastBackTs: 0,
     subtabs: {
       routines: 'routines-list',
       analytics: 'calendar-view'
@@ -16,6 +22,7 @@
     currentDate: null,
     selectedExerciseId: null,
     selectedProgramId: null,
+    expandedSessions: {},
     uiConfig: null,
     activeWorkout: {
       running: false,
@@ -154,8 +161,58 @@
   }
 
   // ==========================================================================
+  // PERSISTENT LIVE WORKOUT STORAGE (Survives Android background tab kills)
+  // ==========================================================================
+  function persistActiveWorkout() {
+    try {
+      if (AppState.activeWorkout.running) {
+        localStorage.setItem(ACTIVE_WK_KEY, JSON.stringify(AppState.activeWorkout));
+      } else {
+        localStorage.removeItem(ACTIVE_WK_KEY);
+      }
+    } catch {}
+  }
+
+  function restoreActiveWorkout() {
+    try {
+      const raw = localStorage.getItem(ACTIVE_WK_KEY);
+      if (!raw) return;
+      const saved = JSON.parse(raw);
+      if (saved && saved.running && saved.startedAt) {
+        AppState.activeWorkout = saved;
+        AppState.currentDate = saved.date || global.DB.todayISO();
+        if (!saved.paused) {
+          global.TimerEngine.startWorkoutClock();
+        }
+      }
+    } catch {}
+  }
+
+  function getLiveElapsedSec() {
+    if (!AppState.activeWorkout.running || !AppState.activeWorkout.startedAt) return 0;
+    return Math.max(0, Math.floor((Date.now() - AppState.activeWorkout.startedAt) / 1000));
+  }
+
+  function formatElapsedClock(totalSec) {
+    const h = Math.floor(totalSec / 3600);
+    const m = Math.floor((totalSec % 3600) / 60);
+    const s = totalSec % 60;
+    return h > 0
+      ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+      : `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  }
+
+  // ==========================================================================
   // MODAL ENGINE
   // ==========================================================================
+  function isModalOpen() {
+    return !document.getElementById('modal-backdrop')?.classList.contains('hidden');
+  }
+
+  function isDrawerOpen() {
+    return !document.getElementById('quick-nav-drawer')?.classList.contains('hidden');
+  }
+
   function openModal(title, bodyHTML, footerHTML = '') {
     document.getElementById('modal-title').textContent = title;
     document.getElementById('modal-body').innerHTML = bodyHTML;
@@ -178,6 +235,63 @@
   }
 
   // ==========================================================================
+  // ANDROID BACK-SWIPE HISTORY STACK (Prevents accidental WebAPK exit)
+  // ==========================================================================
+  function initBackGestureStack() {
+    try {
+      history.replaceState({ k_root: true }, '');
+      history.pushState({ k_guard: true }, '');
+    } catch {}
+
+    window.addEventListener('popstate', async () => {
+      // 1. Close modal if open
+      if (isModalOpen()) {
+        closeModal();
+        history.pushState({ k_guard: true }, '');
+        return;
+      }
+      // 2. Close quick-nav drawer if open
+      if (isDrawerOpen()) {
+        document.getElementById('quick-nav-backdrop').classList.add('hidden');
+        document.getElementById('quick-nav-drawer').classList.add('hidden');
+        history.pushState({ k_guard: true }, '');
+        return;
+      }
+      // 3. Minimize Live Focus Mode instead of exiting app
+      if (AppState.activeWorkout.running && !AppState.activeWorkout.minimized && AppState.view === 'log') {
+        AppState.activeWorkout.minimized = true;
+        persistActiveWorkout();
+        await renderDailyLog();
+        toast('Live workout minimized');
+        history.pushState({ k_guard: true }, '');
+        return;
+      }
+      // 4. Navigate back to previous tab
+      if (AppState.navHistory.length > 1) {
+        AppState.navHistory.pop();
+        const prevView = AppState.navHistory[AppState.navHistory.length - 1] || 'log';
+        await switchView(prevView, false);
+        history.pushState({ k_guard: true }, '');
+        return;
+      }
+      if (AppState.view !== 'log') {
+        await switchView('log', false);
+        history.pushState({ k_guard: true }, '');
+        return;
+      }
+      // 5. At root Log screen: double-swipe within 2s to exit
+      const now = Date.now();
+      if (now - AppState.lastBackTs < 2000) {
+        history.back();
+      } else {
+        AppState.lastBackTs = now;
+        toast('Swipe back again to exit');
+        history.pushState({ k_guard: true }, '');
+      }
+    });
+  }
+
+  // ==========================================================================
   // LIVE FOCUS WORKOUT SESSION ENGINE
   // ==========================================================================
   function ensureActiveWorkoutBar() {
@@ -196,26 +310,26 @@
     const inFullLive = AppState.activeWorkout.running && !AppState.activeWorkout.minimized && AppState.view === 'log';
     document.body.classList.toggle('live-mode-active', inFullLive);
 
-    // Show floating bar ONLY when minimized or viewing another tab during an active workout
     if (!AppState.activeWorkout.running || inFullLive) {
       bar.classList.add('hidden');
       return;
     }
     bar.classList.remove('hidden');
     const daySets = await global.DB.db.sets.where('date').equals(AppState.activeWorkout.date).toArray();
-    const done = daySets.filter((s) => s.completed).length;
-    const clockStr = document.getElementById('workout-timer-display')?.textContent || '00:00';
+    const sessSets = daySets.filter((s) => !s.sessionId || s.sessionId === AppState.activeWorkout.sessionId);
+    const done = sessSets.filter((s) => s.completed).length;
+    const clockStr = formatElapsedClock(getLiveElapsedSec());
 
     bar.innerHTML = `
       <div class="active-workout-meta" style="cursor:pointer;" data-action="maximize-live-workout">
         <span class="active-pulse" style="${AppState.activeWorkout.paused ? 'background:var(--amber);animation:none;' : ''}"></span>
         <div style="min-width:0;">
           <div class="active-workout-title">${esc(AppState.activeWorkout.name)}</div>
-          <div class="text-xs mono muted"><span id="aw-clock-mirror">${clockStr}</span> · ${done}/${daySets.length} sets</div>
+          <div class="text-xs mono muted"><span id="aw-clock-mirror">${clockStr}</span> · ${done}/${sessSets.length} sets</div>
         </div>
       </div>
       <div class="active-workout-actions">
-        <button class="btn btn-sm btn-primary" data-action="maximize-live-workout">Resume View</button>
+        <button class="btn btn-sm btn-primary" data-action="maximize-live-workout">Resume</button>
         <button class="btn btn-sm btn-secondary" data-action="open-finish-workout-modal">Finish</button>
       </div>
     `;
@@ -233,6 +347,7 @@
       startedAt: existingSession?.startedAt || Date.now()
     };
     AppState.currentDate = AppState.activeWorkout.date;
+    persistActiveWorkout();
     global.TimerEngine.resetWorkoutClock();
     global.TimerEngine.startWorkoutClock();
     if (AppState.view !== 'log') await switchView('log');
@@ -243,41 +358,57 @@
   async function openFinishWorkoutModal() {
     if (!AppState.activeWorkout.running) return;
     const date = AppState.activeWorkout.date;
+    const startedAt = AppState.activeWorkout.startedAt || Date.now();
     const endedAt = Date.now();
-    const elapsedSec = Math.max(60, global.TimerEngine.getWorkoutElapsedSec());
+    const elapsedSec = Math.max(60, Math.round((endedAt - startedAt) / 1000));
+    const durMin = Math.max(1, Math.round(elapsedSec / 60));
+
     const [sets, bands] = await Promise.all([
       global.DB.db.sets.where('date').equals(date).toArray(),
       global.DB.db.bands.toArray()
     ]);
     const bandMap = Object.fromEntries(bands.map((b) => [b.id, b]));
-    const completedSets = sets.filter((s) => s.completed);
+    const sessSets = sets.filter((s) => !s.sessionId || s.sessionId === AppState.activeWorkout.sessionId);
+    const completedSets = sessSets.filter((s) => s.completed);
     let volume = 0;
     for (const s of completedSets) {
       if (s.setType !== 'W') volume += global.AnalyticsEngine.effectiveWeight(s, bandMap) * (Number(s.reps) || 1);
     }
 
     openModal('Finish & Save Workout', `
-      <form id="finish-session-form">
+      <form id="finish-session-form" data-auto-start="${startedAt}" data-auto-end="${endedAt}">
         <div class="form-group">
           <label class="form-label">Session Name</label>
           <input type="text" name="name" class="input" value="${esc(AppState.activeWorkout.name)}" />
         </div>
-        <div class="session-stats-grid" style="margin-bottom:14px;">
-          <div class="session-stat-pill"><strong class="mono">${Math.round(elapsedSec / 60)}m</strong><span class="text-xs muted">Duration</span></div>
-          <div class="session-stat-pill"><strong class="mono">${completedSets.length}/${sets.length}</strong><span class="text-xs muted">Sets Done</span></div>
+
+        <div class="card" style="padding:10px 12px;background:var(--bg-input);margin-bottom:12px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <div>
+              <div class="text-xs muted">AUTO-RECORDED TIME</div>
+              <div class="mono" style="font-size:14.5px;font-weight:700;color:var(--accent);">${fmtClockTime(startedAt)} – ${fmtClockTime(endedAt)} · ${durMin} min</div>
+            </div>
+            <button type="button" class="pill-btn sm" onclick="document.getElementById('finish-time-adjust').classList.toggle('hidden')">Adjust time</button>
+          </div>
+          <div id="finish-time-adjust" class="form-grid-2 hidden" style="margin-top:10px;">
+            <div><label class="form-label">Start</label><input type="time" name="startTime" class="input mono" value="${tsToTimeInput(startedAt)}" /></div>
+            <div><label class="form-label">End</label><input type="time" name="endTime" class="input mono" value="${tsToTimeInput(endedAt)}" /></div>
+          </div>
+        </div>
+
+        <div class="session-stats-grid" style="margin-bottom:12px;">
+          <div class="session-stat-pill"><strong class="mono">${durMin}m</strong><span class="text-xs muted">Duration</span></div>
+          <div class="session-stat-pill"><strong class="mono">${completedSets.length}/${sessSets.length}</strong><span class="text-xs muted">Sets Done</span></div>
           <div class="session-stat-pill"><strong class="mono">${Math.round(volume)} kg</strong><span class="text-xs muted">Volume</span></div>
         </div>
-        <div class="form-grid-2">
-          <div class="form-group"><label class="form-label">Start Time</label><input type="time" name="startTime" class="input mono" value="${tsToTimeInput(AppState.activeWorkout.startedAt)}" /></div>
-          <div class="form-group"><label class="form-label">End Time</label><input type="time" name="endTime" class="input mono" value="${tsToTimeInput(endedAt)}" /></div>
-        </div>
-        <div class="form-grid-2">
-          <div class="form-group"><label class="form-label">Session RPE (1–10)</label><input type="number" min="1" max="10" step="0.5" name="rpe" class="input mono" placeholder="e.g. 8" /></div>
-          <div class="form-group"><label class="form-label">Duration (min)</label><input type="number" name="durationMin" class="input mono" value="${Math.max(1, Math.round(elapsedSec / 60))}" /></div>
+
+        <div class="form-group">
+          <label class="form-label">Session RPE (1–10, Optional)</label>
+          <input type="number" min="1" max="10" step="0.5" name="rpe" class="input mono" placeholder="e.g. 8" />
         </div>
         <div class="form-group">
           <label class="form-label">Session Note</label>
-          <textarea name="note" class="textarea" style="min-height:60px;" placeholder="How did joints, energy, and alignment feel?"></textarea>
+          <textarea name="note" class="textarea" style="min-height:56px;" placeholder="How did joints, energy, and alignment feel?"></textarea>
         </div>
       </form>
     `, `
@@ -291,17 +422,34 @@
     if (!form) return;
     const fd = new FormData(form);
     const date = AppState.activeWorkout.date;
-    const startedAt = timeInputToTs(date, fd.get('startTime'));
-    const endedAt = timeInputToTs(date, fd.get('endTime'));
-    const durMin = Number(fd.get('durationMin')) || Math.max(1, Math.round((endedAt - startedAt) / 60000));
+    const sessId = AppState.activeWorkout.sessionId || global.DB.uid('sess');
+
+    const adjustOpen = !document.getElementById('finish-time-adjust')?.classList.contains('hidden');
+    let startedAt = Number(form.getAttribute('data-auto-start')) || AppState.activeWorkout.startedAt || Date.now();
+    let endedAt = Number(form.getAttribute('data-auto-end')) || Date.now();
+    if (adjustOpen) {
+      startedAt = timeInputToTs(date, fd.get('startTime'));
+      endedAt = timeInputToTs(date, fd.get('endTime'));
+    }
+    const durationSec = Math.max(60, Math.round((endedAt - startedAt) / 1000));
+
+    // Link all unlinked sets from this workout to sessId so zero doubling ever happens!
+    const daySets = await global.DB.db.sets.where('date').equals(date).toArray();
+    for (const s of daySets) {
+      if (!s.sessionId || s.sessionId === sessId) {
+        s.sessionId = sessId;
+        await global.DB.db.sets.put(s);
+      }
+    }
 
     await global.DB.db.sessions.put({
-      id: AppState.activeWorkout.sessionId || global.DB.uid('sess'),
+      id: sessId,
+      kind: 'workout',
       date,
       name: (fd.get('name') || 'Workout Session').trim(),
       startedAt,
       endedAt,
-      durationSec: Math.max(60, durMin * 60),
+      durationSec,
       rpe: fd.get('rpe') !== '' ? Number(fd.get('rpe')) : null,
       note: (fd.get('note') || '').trim()
     });
@@ -310,24 +458,26 @@
     global.TimerEngine.resetWorkoutClock();
     AppState.activeWorkout.running = false;
     AppState.activeWorkout.minimized = false;
+    persistActiveWorkout();
     closeModal();
     await renderDailyLog();
-    toast('Workout session saved!');
+    toast('Workout session locked & saved!');
   }
 
   setInterval(() => {
-    if (AppState.activeWorkout.running) {
-      const src = document.getElementById('workout-timer-display');
-      if (!src) return;
+    if (AppState.activeWorkout.running && !AppState.activeWorkout.paused) {
+      const clockStr = formatElapsedClock(getLiveElapsedSec());
       const m1 = document.getElementById('aw-clock-mirror');
       const m2 = document.getElementById('live-clock-display');
-      if (m1) m1.textContent = src.textContent;
-      if (m2) m2.textContent = src.textContent;
+      const m3 = document.getElementById('workout-timer-display');
+      if (m1) m1.textContent = clockStr;
+      if (m2) m2.textContent = clockStr;
+      if (m3) m3.textContent = clockStr;
     }
   }, 1000);
 
   // ==========================================================================
-  // LIVE UI CONFIG & NAVIGATION
+  // LIVE UI CONFIG, SUBTAB VISIBILITY & NAVIGATION
   // ==========================================================================
   function applyUIConfig(cfg) {
     AppState.uiConfig = cfg;
@@ -338,6 +488,23 @@
     document.body.setAttribute('data-density', cfg.density || 'comfortable');
     const brandEl = document.getElementById('app-brand-name');
     if (brandEl) brandEl.textContent = cfg.appName || 'KineticOS';
+
+    // Apply toggleable Progress sub-tabs & Phases sub-tab
+    const pTabs = cfg.progressSubtabs || {};
+    document.querySelectorAll('#view-analytics .subtab').forEach((btn) => {
+      const subId = btn.getAttribute('data-subtab');
+      const visible = pTabs[subId] !== false;
+      btn.classList.toggle('hidden', !visible);
+    });
+    const phasesBtn = document.querySelector('#view-routines .subtab[data-subtab="phases-db"]');
+    if (phasesBtn) phasesBtn.classList.toggle('hidden', cfg.showPhasesSubtab === false);
+
+    // Ensure active analytics subtab is visible
+    if (pTabs[AppState.subtabs.analytics] === false) {
+      const firstVis = [...document.querySelectorAll('#view-analytics .subtab:not(.hidden)')][0];
+      if (firstVis) AppState.subtabs.analytics = firstVis.getAttribute('data-subtab');
+    }
+
     updateConnectionSubtitle();
     renderNavigation(cfg);
   }
@@ -363,7 +530,11 @@
     refreshIcons();
   }
 
-  async function switchView(viewId) {
+  async function switchView(viewId, pushHist = true) {
+    if (pushHist && AppState.view !== viewId) {
+      AppState.navHistory.push(viewId);
+      if (AppState.navHistory.length > 20) AppState.navHistory.shift();
+    }
     AppState.view = viewId;
     document.querySelectorAll('.view').forEach((v) => v.classList.toggle('active', v.getAttribute('data-view') === viewId));
     renderNavigation(AppState.uiConfig);
@@ -384,7 +555,7 @@
   }
 
   // ==========================================================================
-  // VIEW 1: DAILY LOG — SWITCHES BETWEEN LIVE FOCUS MODE & STANDARD/COMPLETED VIEW
+  // VIEW 1: DAILY LOG — ZERO REDUNDANCY, LOCKED COLLAPSIBLE SESSIONS & ATHLETIC HUB
   // ==========================================================================
   async function getOrCreateWorkoutMeta(date) {
     let w = await global.DB.db.workouts.get(date);
@@ -399,22 +570,22 @@
     std.classList.add('hidden');
 
     const cfg = AppState.uiConfig;
-    const done = sets.filter((s) => s.completed).length;
-    const total = sets.length;
+    const sessId = AppState.activeWorkout.sessionId;
+    const liveSets = sets.filter((s) => !s.sessionId || s.sessionId === sessId);
+    const done = liveSets.filter((s) => s.completed).length;
+    const total = liveSets.length;
     const pct = total > 0 ? Math.round((done / total) * 100) : 0;
-    const clockStr = document.getElementById('workout-timer-display')?.textContent || '00:00';
+    const clockStr = formatElapsedClock(getLiveElapsedSec());
 
-    // Group sets by exercise
     const groupedMap = new Map();
     for (const exId of (workout.exerciseOrder || [])) {
       if (exMap[exId]) groupedMap.set(exId, []);
     }
-    for (const s of sets) {
+    for (const s of liveSets) {
       if (!groupedMap.has(s.exerciseId)) groupedMap.set(s.exerciseId, []);
       groupedMap.get(s.exerciseId).push(s);
     }
 
-    // Fetch previous session's sets per exercise for "Prev Ghost" & overload delta
     const prevByEx = {};
     for (const exId of groupedMap.keys()) {
       const hist = await global.DB.db.sets.where('exerciseId').equals(exId).toArray();
@@ -425,7 +596,8 @@
 
     const cards = [];
     for (const [exId, exSets] of groupedMap.entries()) {
-      const ex = exMap[exId] || { id: exId, name: exId, tracking: { weight: true, reps: true }, weightIncrement: 2.5 };
+      const ex = exMap[exId];
+      if (!ex) continue;
       const cat = catMap[ex.categoryId];
       const t = ex.tracking || { weight: true, reps: true };
       const inc = Number(ex.weightIncrement) || 2.5;
@@ -444,7 +616,7 @@
           <div class="stepper-box">
             <button type="button" class="stepper-btn" data-action="inline-step" data-set-id="${s.id}" data-field="${field}" data-delta="${-step}">−</button>
             <input type="number" step="${step}" class="stepper-input" data-inline-field="${field}" data-set-id="${s.id}" value="${val ?? ''}" placeholder="0" />
-            <span class="stepper-unit">${unit}</span>
+            <span class="stepper-unit">${esc(unit)}</span>
             <button type="button" class="stepper-btn" data-action="inline-step" data-set-id="${s.id}" data-field="${field}" data-delta="${step}">+</button>
           </div>
         `;
@@ -454,33 +626,27 @@
             <div class="live-set-top">
               <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                 <span class="set-num mono type-${s.setType || 'N'}">${(s.setType && s.setType !== 'N') ? s.setType : (idx + 1)}</span>
-                ${ex.unilateralMode === 'split_lr' ? `
-                  <button class="badge badge-info" style="border:none;cursor:pointer;" data-action="inline-toggle-side" data-set-id="${s.id}">${s.side || 'R'}</button>
-                ` : ''}
-                ${prev ? `<button type="button" class="prev-ghost-pill mono" data-action="copy-ghost-set" data-set-id="${s.id}" data-prev-w="${prev.weight ?? ''}" data-prev-r="${prev.reps ?? ''}" data-prev-h="${prev.holdSec ?? ''}" data-prev-b="${prev.bandId ?? ''}" data-prev-d="${prev.distance ?? ''}" title="Tap to copy previous set">Prev: ${esc(formatSetBrief(prev, bandMap))}</button>` : ''}
+                ${ex.unilateralMode === 'split_lr' ? `<button class="badge badge-info" style="border:none;cursor:pointer;" data-action="inline-toggle-side" data-set-id="${s.id}">${s.side || 'R'}</button>` : ''}
+                ${prev ? `<button type="button" class="prev-ghost-pill mono" data-action="copy-ghost-set" data-set-id="${s.id}" data-prev-w="${prev.weight ?? ''}" data-prev-r="${prev.reps ?? ''}" data-prev-h="${prev.holdSec ?? ''}" data-prev-b="${prev.bandId ?? ''}" data-prev-d="${prev.distance ?? ''}" data-prev-c="${prev.customVal ?? ''}">Prev: ${esc(formatSetBrief(prev, bandMap, ex))}</button>` : ''}
                 ${deltaHTML}
               </div>
               <div style="display:flex;align-items:center;gap:6px;">
                 <button class="icon-btn xs" data-action="edit-set" data-set-id="${s.id}" data-ex-id="${exId}" title="Tags, Type & Comment"><i data-lucide="more-horizontal"></i></button>
-                <button class="set-check ${s.completed ? 'checked' : ''}" data-action="toggle-set-complete" data-set-id="${s.id}" data-ex-id="${exId}">
-                  <i data-lucide="check" style="width:14px;height:14px;"></i>
-                </button>
+                <button class="set-check ${s.completed ? 'checked' : ''}" data-action="toggle-set-complete" data-set-id="${s.id}" data-ex-id="${exId}"><i data-lucide="check" style="width:14px;height:14px;"></i></button>
               </div>
             </div>
             <div class="live-set-inputs">
               ${t.weight ? stepField('weight', s.weight, inc, cfg.weightUnit) : ''}
-              ${t.band ? `
-                <select class="select-sm" data-inline-field="bandId" data-set-id="${s.id}">
-                  <option value="">Band</option>
-                  ${Object.values(bandMap).map((b) => `<option value="${b.id}" ${s.bandId === b.id ? 'selected' : ''}>${esc(b.name.split(' ')[0])} (${b.kgEstimate}kg)</option>`).join('')}
-                </select>
-              ` : ''}
+              ${t.band ? `<select class="select-sm" data-inline-field="bandId" data-set-id="${s.id}"><option value="">Band</option>${Object.values(bandMap).map((b) => `<option value="${b.id}" ${s.bandId === b.id ? 'selected' : ''}>${esc(b.name.split(' ')[0])} (${b.kgEstimate}kg)</option>`).join('')}</select>` : ''}
               ${t.reps ? stepField('reps', s.reps, 1, 'rep') : ''}
               ${t.hold ? stepField('holdSec', s.holdSec, 5, 's') : ''}
+              ${t.durationMin ? stepField('durationMin', s.durationMin, 5, 'min') : ''}
               ${t.breaths ? stepField('breaths', s.breaths, 1, 'br') : ''}
               ${t.distance ? stepField('distance', s.distance, 5, cfg.distanceUnit) : ''}
               ${t.time ? stepField('timeSec', s.timeSec, 15, 's') : ''}
+              ${t.custom ? stepField('customVal', s.customVal, 1, ex.customUnit || 'cm') : ''}
               ${t.rir ? stepField('rir', s.rir, 0.5, 'RIR') : ''}
+              ${t.rpe ? stepField('rpe', s.rpe, 0.5, 'RPE') : ''}
             </div>
           </div>
         `;
@@ -496,7 +662,7 @@
             <div class="ex-card-actions">
               ${ex.timerPreset ? `<button class="icon-btn sm" data-action="run-ex-timer" data-ex-id="${exId}" title="Active Drill Timer"><i data-lucide="timer"></i></button>` : ''}
               <button class="icon-btn sm" data-action="start-rest-for-ex" data-ex-id="${exId}" title="Rest ${ex.defaultRestSec || 60}s"><i data-lucide="coffee"></i></button>
-              <button class="icon-btn sm" data-action="open-dossier-card" data-ex-id="${exId}" title="Dossier & Demo"><i data-lucide="info"></i></button>
+              <button class="icon-btn sm" data-action="open-dossier-card" data-ex-id="${exId}"><i data-lucide="info"></i></button>
               <button class="icon-btn sm" data-action="open-ex-card-menu" data-ex-id="${exId}"><i data-lucide="more-horizontal"></i></button>
             </div>
           </div>
@@ -522,7 +688,7 @@
             </div>
           </div>
           <div style="display:flex;gap:5px;flex-shrink:0;">
-            <button class="icon-btn sm" data-action="minimize-live-workout" title="Minimize to browse Atlas/Graphs"><i data-lucide="minimize-2"></i></button>
+            <button class="icon-btn sm" data-action="minimize-live-workout" title="Minimize"><i data-lucide="minimize-2"></i></button>
             <button class="icon-btn sm" data-action="toggle-active-workout-pause" title="Pause/Resume"><i data-lucide="${AppState.activeWorkout.paused ? 'play' : 'pause'}"></i></button>
             <button class="btn btn-sm btn-primary" data-action="open-finish-workout-modal">Finish</button>
           </div>
@@ -563,7 +729,6 @@
     const catMap = Object.fromEntries(categories.map((c) => [c.id, c]));
     const bandMap = Object.fromEntries(bands.map((b) => [b.id, b]));
 
-    // If Live Focus Mode is active & not minimized, render the dedicated Live Interface!
     if (AppState.activeWorkout.running && !AppState.activeWorkout.minimized && AppState.activeWorkout.date === date) {
       await renderLiveFocusView(workout, sets, exMap, catMap, bandMap);
       return;
@@ -574,65 +739,33 @@
 
     const widgets = [];
 
-    // Completed Session Cards (Stored Proof of Workout!)
-    if (sessions.length) {
-      let dayVol = 0;
-      for (const s of sets) {
-        if (s.setType !== 'W') dayVol += global.AnalyticsEngine.effectiveWeight(s, bandMap) * (Number(s.reps) || 1);
-      }
-      for (const sess of sessions) {
-        widgets.push(`
-          <div class="completed-session-card">
-            <div style="display:flex;justify-content:space-between;align-items:start;gap:8px;">
-              <div>
-                <span class="badge badge-success">✓ COMPLETED SESSION</span>
-                <div style="font-weight:700;font-size:15px;margin-top:4px;">${esc(sess.name)}</div>
-                <div class="text-xs mono muted">${fmtClockTime(sess.startedAt)} – ${fmtClockTime(sess.endedAt)}</div>
-              </div>
-              <div style="display:flex;gap:4px;">
-                <button class="icon-btn xs" data-action="reopen-session" data-sess-id="${sess.id}" title="Reopen in Live Mode"><i data-lucide="play"></i></button>
-                <button class="icon-btn xs" data-action="save-day-as-routine" title="Save Day as Routine"><i data-lucide="bookmark-plus"></i></button>
-                <button class="icon-btn xs danger" data-action="delete-session" data-sess-id="${sess.id}" title="Delete Session Card"><i data-lucide="trash-2"></i></button>
-              </div>
-            </div>
-            <div class="session-stats-grid">
-              <div class="session-stat-pill"><strong class="mono">${Math.round((sess.durationSec || 0) / 60)} min</strong><span class="text-xs muted">Time</span></div>
-              <div class="session-stat-pill"><strong class="mono">${sets.length}</strong><span class="text-xs muted">Sets</span></div>
-              <div class="session-stat-pill"><strong class="mono">${Math.round(dayVol)} kg</strong><span class="text-xs muted">Volume</span></div>
-              ${sess.rpe ? `<div class="session-stat-pill"><strong class="mono">${sess.rpe}/10</strong><span class="text-xs muted">RPE</span></div>` : ''}
-            </div>
-            ${sess.note ? `<div class="text-xs" style="margin-top:8px;color:var(--text-secondary);">“${esc(sess.note)}”</div>` : ''}
-          </div>
-        `);
-      }
-    }
-
-    // Start Workout Launch Card
+    // 1. Primary Action Bar: Start Live Workout + Quick Athletic Activity
     if (!AppState.activeWorkout.running) {
       widgets.push(`
-        <div class="card" style="padding:10px 12px;margin:0;display:flex;align-items:center;justify-content:space-between;gap:8px;background:rgba(20,184,166,0.08);border-color:rgba(20,184,166,0.28);">
-          <div>
-            <strong style="font-size:13.5px;">Start Live Workout</strong>
-            <div class="text-xs muted">Opens focused logger with inline steppers & start/end clock.</div>
-          </div>
-          <div style="display:flex;gap:6px;">
-            <button class="btn btn-sm btn-secondary" data-action="open-load-routine">Routine</button>
-            <button class="btn btn-sm btn-primary" data-action="start-freestyle-workout"><i data-lucide="play"></i> Start</button>
+        <div class="card" style="padding:10px 12px;margin:0;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;background:rgba(20,184,166,0.08);border-color:rgba(20,184,166,0.28);">
+          <div style="display:flex;gap:6px;flex-wrap:wrap;width:100%;">
+            <button class="btn btn-sm btn-primary" style="flex:1;" data-action="open-load-routine"><i data-lucide="play"></i> Start Routine</button>
+            <button class="btn btn-sm btn-secondary" style="flex:1;" data-action="start-freestyle-workout"><i data-lucide="dumbbell"></i> Freestyle</button>
+            <button class="btn btn-sm btn-secondary" style="flex:1;border-color:rgba(249,115,22,0.4);color:#FB923C;" data-action="open-quick-activity"><i data-lucide="zap"></i> + Activity</button>
           </div>
         </div>
       `);
     }
 
+    // 2. Optional Top Widgets — ALL with direct Edit (✎) & Hide (✕) controls
     const activePhase = phases.find((p) => p.active);
     if (cfg.showPhaseWidget && activePhase) {
       const doneMs = (activePhase.milestones || []).filter((m) => m.done).length;
       widgets.push(`
-        <div class="card" style="padding:10px 12px;margin:0;display:flex;align-items:center;justify-content:space-between;gap:10px;">
-          <div style="min-width:0;">
-            <div style="display:flex;align-items:center;gap:6px;"><span class="badge badge-teal">${esc(activePhase.months)}</span><strong style="font-size:13px;">${esc(activePhase.name)}</strong></div>
-            <div class="text-xs muted" style="margin-top:3px;">${esc(activePhase.loadingNote || activePhase.objective)}</div>
+        <div class="card" style="padding:9px 12px;margin:0;display:flex;align-items:center;justify-content:space-between;gap:8px;">
+          <div style="min-width:0;flex:1;">
+            <div style="display:flex;align-items:center;gap:6px;"><span class="badge badge-teal">${esc(activePhase.months)}</span><strong style="font-size:13px;">${esc(activePhase.name)}</strong><span class="badge mono">${doneMs}/${(activePhase.milestones || []).length}</span></div>
+            <div class="text-xs muted" style="margin-top:2px;">${esc(activePhase.loadingNote || activePhase.objective)}</div>
           </div>
-          <span class="badge mono">${doneMs}/${(activePhase.milestones || []).length}</span>
+          <div class="widget-ctrl-group">
+            <button class="icon-btn xs" data-action="open-phase-editor" data-ph-id="${activePhase.id}" title="Edit Phase"><i data-lucide="pencil"></i></button>
+            <button class="icon-btn xs" data-action="hide-log-widget" data-widget="phase" title="Hide Phase Banner"><i data-lucide="x"></i></button>
+          </div>
         </div>
       `);
     }
@@ -646,7 +779,7 @@
       const renderToggleRow = (slotKey, title) => {
         const doneMap = workout[slotKey] || {};
         return `
-          <div style="margin-top:8px;">
+          <div style="margin-top:7px;">
             <div class="text-xs muted" style="font-weight:600;margin-bottom:4px;">${title}</div>
             <div class="anchor-drills-row">
               ${anchorDrills.map((d) => {
@@ -655,7 +788,7 @@
                 return `
                   <div class="anchor-pill ${isDone ? 'done' : ''}" data-action="toggle-anchor-pill" data-slot="${slotKey}" data-ex-id="${d.id}">
                     <span class="text-xs" style="font-weight:600;">${isDone ? '✓ ' : ''}${esc(d.short)}</span>
-                    ${exObj?.timerPreset ? `<button class="icon-btn xs" data-action="run-ex-timer" data-ex-id="${d.id}" title="Active Drill Timer"><i data-lucide="play"></i></button>` : ''}
+                    ${exObj?.timerPreset ? `<button class="icon-btn xs" data-action="run-ex-timer" data-ex-id="${d.id}" title="Run Timer"><i data-lucide="play"></i></button>` : ''}
                   </div>
                 `;
               }).join('')}
@@ -667,7 +800,10 @@
         <div class="anchor-widget">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
             <strong style="font-size:13.5px;display:flex;align-items:center;gap:6px;"><i data-lucide="compass" style="width:16px;height:16px;color:var(--accent);"></i>Daily 8-Min Anchor</strong>
-            <button class="pill-btn sm" data-action="log-anchor-as-sets">+ Log Sets</button>
+            <div class="widget-ctrl-group">
+              <button class="pill-btn sm" data-action="log-anchor-as-sets">+ Log</button>
+              <button class="icon-btn xs" data-action="hide-log-widget" data-widget="anchor" title="Hide Anchor Card"><i data-lucide="x"></i></button>
+            </div>
           </div>
           ${renderToggleRow('anchorMorning', 'Morning Reset')}
           ${renderToggleRow('anchorPre', 'Pre-Workout Reset')}
@@ -679,17 +815,90 @@
       const mp = protocols[0];
       const checkedCount = Object.values(workout.matchChecks || {}).filter(Boolean).length;
       widgets.push(`
-        <div class="card" style="padding:9px 12px;margin:0;display:flex;align-items:center;justify-content:space-between;gap:8px;cursor:pointer;" data-action="open-match-mode">
-          <div style="display:flex;align-items:center;gap:8px;">
+        <div class="card" style="padding:9px 12px;margin:0;display:flex;align-items:center;justify-content:space-between;gap:8px;">
+          <div style="display:flex;align-items:center;gap:8px;flex:1;cursor:pointer;" data-action="open-match-mode">
             <i data-lucide="shield-check" style="width:17px;height:17px;color:var(--amber);"></i>
             <div><strong style="font-size:13px;">${esc(mp.name)}</strong><div class="text-xs muted">Primers: ${checkedCount}/${(mp.preMatchSteps || []).length} · Post-Match Timer</div></div>
           </div>
-          <i data-lucide="chevron-right" style="width:16px;height:16px;color:var(--text-muted);"></i>
+          <div class="widget-ctrl-group">
+            <button class="icon-btn xs" data-action="open-match-editor" title="Edit Protocol"><i data-lucide="pencil"></i></button>
+            <button class="icon-btn xs" data-action="hide-log-widget" data-widget="match" title="Hide Match Banner"><i data-lucide="x"></i></button>
+          </div>
         </div>
       `);
     }
 
-    document.getElementById('log-widgets-slot').innerHTML = widgets.join('');
+    // 3. LOCKED COLLAPSIBLE COMPLETED SESSIONS & ATHLETIC ACTIVITY CARDS (ZERO DOUBLING!)
+    const claimedSetIds = new Set();
+    const sessionCardsHTML = [];
+
+    for (let sIdx = 0; sIdx < sessions.length; sIdx++) {
+      const sess = sessions[sIdx];
+      const isActivity = sess.kind === 'activity';
+      // Claim sets explicitly tagged with sess.id, OR if this is the first workout session on the day, claim untagged legacy sets
+      const sessSets = sets.filter((s) =>
+        s.sessionId === sess.id || (!s.sessionId && !isActivity && sIdx === 0)
+      );
+      sessSets.forEach((s) => claimedSetIds.add(s.id));
+
+      let vol = 0;
+      const byEx = new Map();
+      for (const s of sessSets) {
+        if (s.setType !== 'W') vol += global.AnalyticsEngine.effectiveWeight(s, bandMap) * (Number(s.reps) || 1);
+        if (!byEx.has(s.exerciseId)) byEx.set(s.exerciseId, []);
+        byEx.get(s.exerciseId).push(s);
+      }
+
+      const isExpanded = Boolean(AppState.expandedSessions[sess.id]);
+      const timeStr = sess.startedAt && sess.endedAt ? `${fmtClockTime(sess.startedAt)} – ${fmtClockTime(sess.endedAt)}` : '';
+
+      const innerExHTML = [...byEx.entries()].map(([exId, list]) => {
+        const ex = exMap[exId];
+        return `
+          <div class="session-locked-ex">
+            <div style="display:flex;justify-content:space-between;align-items:center;">
+              <strong class="text-sm">${esc(ex ? ex.name : exId)}</strong>
+              <span class="text-xs muted mono">${list.length} sets</span>
+            </div>
+            <div class="text-xs mono muted" style="margin-top:3px;">${list.map((s) => formatSetBrief(s, bandMap, ex)).join(' · ')}</div>
+          </div>
+        `;
+      }).join('');
+
+      sessionCardsHTML.push(`
+        <div class="session-card-v4 ${isActivity ? 'activity-card' : ''}">
+          <div class="session-card-head" data-action="toggle-session-expand" data-sess-id="${sess.id}">
+            <div style="display:flex;justify-content:space-between;align-items:start;gap:8px;">
+              <div>
+                <span class="badge ${isActivity ? 'badge-amber' : 'badge-success'}">${isActivity ? '⚡ ATHLETIC ACTIVITY' : '🔒 COMPLETED SESSION'}</span>
+                <div style="font-weight:700;font-size:15px;margin-top:4px;">${esc(sess.name)}</div>
+                ${timeStr ? `<div class="text-xs mono muted">${timeStr}</div>` : ''}
+              </div>
+              <div style="display:flex;align-items:center;gap:4px;">
+                <button class="icon-btn xs" data-action="reopen-session" data-sess-id="${sess.id}" title="Unlock / Edit in Live Mode"><i data-lucide="unlock"></i></button>
+                ${!isActivity ? `<button class="icon-btn xs" data-action="save-day-as-routine" title="Save as Routine"><i data-lucide="bookmark-plus"></i></button>` : ''}
+                <button class="icon-btn xs danger" data-action="delete-session" data-sess-id="${sess.id}" title="Delete Session"><i data-lucide="trash-2"></i></button>
+                <i data-lucide="${isExpanded ? 'chevron-up' : 'chevron-down'}" style="width:16px;height:16px;color:var(--text-muted);margin-left:2px;"></i>
+              </div>
+            </div>
+            <div class="session-stats-grid">
+              ${sess.durationSec ? `<div class="session-stat-pill"><strong class="mono">${Math.round(sess.durationSec / 60)} min</strong><span class="text-xs muted">Time</span></div>` : ''}
+              <div class="session-stat-pill"><strong class="mono">${sessSets.length}</strong><span class="text-xs muted">Sets</span></div>
+              ${vol > 0 ? `<div class="session-stat-pill"><strong class="mono">${Math.round(vol)} kg</strong><span class="text-xs muted">Volume</span></div>` : ''}
+              ${sess.rpe ? `<div class="session-stat-pill"><strong class="mono">${sess.rpe}/10</strong><span class="text-xs muted">RPE</span></div>` : ''}
+            </div>
+            ${sess.note ? `<div class="text-xs" style="margin-top:8px;color:var(--text-secondary);">“${esc(sess.note)}”</div>` : ''}
+          </div>
+          ${isExpanded ? `
+            <div class="session-card-body">
+              ${innerExHTML || '<p class="text-xs muted" style="margin:0;">No individual sets recorded in this session.</p>'}
+            </div>
+          ` : ''}
+        </div>
+      `);
+    }
+
+    document.getElementById('log-widgets-slot').innerHTML = widgets.join('') + sessionCardsHTML.join('');
 
     const commentBar = document.getElementById('workout-comment-bar');
     if (workout.comment) {
@@ -697,11 +906,15 @@
       commentBar.classList.remove('hidden');
     } else commentBar.classList.add('hidden');
 
+    // 4. Render ONLY loose/un-archived sets (never duplicate sets already inside a locked session card!)
+    const looseSets = sets.filter((s) => !claimedSetIds.has(s.id));
     const groupedMap = new Map();
-    for (const exId of (workout.exerciseOrder || [])) {
-      if (exMap[exId]) groupedMap.set(exId, []);
+    if (!sessions.length) {
+      for (const exId of (workout.exerciseOrder || [])) {
+        if (exMap[exId]) groupedMap.set(exId, []);
+      }
     }
-    for (const s of sets) {
+    for (const s of looseSets) {
       if (!groupedMap.has(s.exerciseId)) groupedMap.set(s.exerciseId, []);
       groupedMap.get(s.exerciseId).push(s);
     }
@@ -712,8 +925,11 @@
 
     if (groupedMap.size === 0) {
       listEl.innerHTML = '';
-      emptyEl.classList.remove('hidden');
-      if (quickNavEl) quickNavEl.innerHTML = '<p class="text-sm muted" style="padding:12px;">No exercises logged today.</p>';
+      // Only show empty state if there are ALSO zero completed sessions today
+      emptyEl.classList.toggle('hidden', sessions.length > 0);
+      if (quickNavEl) quickNavEl.innerHTML = sessions.length
+        ? `<p class="text-sm muted" style="padding:12px;">${sessions.length} saved session(s) on ${date}.</p>`
+        : '<p class="text-sm muted" style="padding:12px;">No exercises logged today.</p>';
       await renderActiveWorkoutBar();
       refreshIcons();
       return;
@@ -729,7 +945,8 @@
     const cardsHTML = [];
     const navItemsHTML = [];
     for (const [exId, exSets] of groupedMap.entries()) {
-      const ex = exMap[exId] || { id: exId, name: exId, tracking: { weight: true, reps: true }, dossier: {} };
+      const ex = exMap[exId];
+      if (!ex) continue;
       const cat = catMap[ex.categoryId];
       const ssGroup = workout.supersets?.[exId] || null;
       const doneCount = exSets.filter((s) => s.completed).length;
@@ -743,18 +960,9 @@
       `);
 
       const rowsHTML = exSets.map((s, idx) => {
-        const parts = [];
-        if (s.side) parts.push(`<span class="badge badge-info">${esc(s.side)}</span>`);
-        if (s.weight != null && s.weight !== '') parts.push(`${s.weight} ${cfg.weightUnit}`);
-        if (s.bandId && bandMap[s.bandId]) parts.push(`<span class="badge" style="border-left:3px solid ${bandMap[s.bandId].color}">${esc(bandMap[s.bandId].name.split(' ')[0])}</span>`);
-        if (s.reps != null && s.reps !== '') parts.push(`× ${s.reps}`);
-        if (s.distance) parts.push(`${s.distance} ${cfg.distanceUnit}`);
-        if (s.timeSec) parts.push(`${global.TimerEngine.formatSec(s.timeSec)}`);
-        if (s.holdSec) parts.push(`${s.holdSec}s hold`);
-        if (s.breaths) parts.push(`${s.breaths} breaths`);
-
         const metaChips = [];
         if (cfg.setFields.rir && s.rir != null && s.rir !== '') metaChips.push(`<span class="badge badge-teal">${s.rir} RIR</span>`);
+        if (s.rpe != null && s.rpe !== '') metaChips.push(`<span class="badge badge-amber">RPE ${s.rpe}</span>`);
         if (cfg.setFields.qualityTags && Array.isArray(s.qualityTags)) s.qualityTags.forEach((tag) => metaChips.push(`<span class="badge">${esc(tag)}</span>`));
         if (cfg.setFields.commentIcon && s.comment) metaChips.push(`<span class="badge" title="${esc(s.comment)}">💬</span>`);
 
@@ -763,7 +971,7 @@
           <div class="set-row ${s.completed ? 'completed' : ''}" data-action="edit-set" data-set-id="${s.id}" data-ex-id="${exId}">
             <div class="set-num mono type-${setType}">${setType === 'N' ? (idx + 1) : setType}</div>
             <div class="set-main">
-              <div class="set-metrics mono">${parts.join(' ') || 'Tap to log'}</div>
+              <div class="set-metrics mono">${esc(formatSetBrief(s, bandMap, ex))}</div>
               ${metaChips.length ? `<div class="set-meta-tags">${metaChips.join('')}</div>` : ''}
             </div>
             <div class="set-right">
@@ -807,6 +1015,135 @@
     refreshIcons();
   }
 
+  // ==========================================================================
+  // QUICK ATHLETIC / SPORT ACTIVITY MODAL (5-Second Logger for Volleyball / Jumps / Cycling)
+  // ==========================================================================
+  async function openQuickActivityModal() {
+    const exercises = await global.DB.db.exercises.orderBy('name').toArray();
+    const sportFirst = [
+      ...exercises.filter((e) => e.categoryId === 'cat_sport'),
+      ...exercises.filter((e) => e.categoryId !== 'cat_sport')
+    ];
+
+    openModal('Log Quick Athletic Activity', `
+      <form id="quick-activity-form">
+        <div class="form-group">
+          <label class="form-label">Pick Existing Drill / Sport</label>
+          <select name="exerciseId" id="qa-ex-select" class="select">
+            <option value="__new__">+ Create New Drill On the Fly...</option>
+            ${sportFirst.map((e) => `<option value="${e.id}" ${e.id === 'ex_vb_approach' ? 'selected' : ''}>${esc(e.name)}</option>`).join('')}
+          </select>
+        </div>
+        <div class="form-group hidden" id="qa-new-name-wrap">
+          <label class="form-label">New Activity / Drill Name</label>
+          <input type="text" name="newName" class="input" placeholder="e.g. 40 Shadow Spikes, Beach Scrimmage" />
+        </div>
+        <div class="form-grid-3">
+          <div class="form-group"><label class="form-label">Sets</label><input type="number" name="setsCount" class="input mono" value="1" min="1" max="30" /></div>
+          <div class="form-group"><label class="form-label">Reps / Jumps</label><input type="number" name="reps" class="input mono" placeholder="e.g. 10" /></div>
+          <div class="form-group"><label class="form-label">Duration (min)</label><input type="number" name="durationMin" class="input mono" placeholder="e.g. 120" /></div>
+        </div>
+        <div class="form-grid-3">
+          <div class="form-group"><label class="form-label">RPE (1–10)</label><input type="number" step="0.5" min="1" max="10" name="rpe" class="input mono" placeholder="8" /></div>
+          <div class="form-group"><label class="form-label">Measure (cm/km)</label><input type="number" step="0.5" name="customVal" class="input mono" placeholder="310" /></div>
+          <div class="form-group"><label class="form-label">Unit</label><input type="text" name="customUnit" class="input mono" value="cm" /></div>
+        </div>
+        <div class="form-group">
+          <label class="form-label">Context / Surface Note (Optional)</label>
+          <input type="text" name="note" class="input" placeholder="e.g. Outdoor dirt · Barefoot · High intensity" />
+        </div>
+      </form>
+    `, `
+      <button class="btn btn-ghost" data-action="close-modal">Cancel</button>
+      <button class="btn btn-primary" data-action="save-quick-activity">Save Activity</button>
+    `);
+
+    const sel = document.getElementById('qa-ex-select');
+    sel?.addEventListener('change', () => {
+      document.getElementById('qa-new-name-wrap')?.classList.toggle('hidden', sel.value !== '__new__');
+    });
+  }
+
+  async function saveQuickActivityFromModal() {
+    const form = document.getElementById('quick-activity-form');
+    if (!form) return;
+    const fd = new FormData(form);
+    let exId = fd.get('exerciseId');
+    let exName = '';
+
+    const numOrNull = (k) => (fd.get(k) === null || fd.get(k) === '' ? null : Number(fd.get(k)));
+    const setsCount = Math.max(1, Number(fd.get('setsCount')) || 1);
+    const reps = numOrNull('reps');
+    const durationMin = numOrNull('durationMin');
+    const rpe = numOrNull('rpe');
+    const customVal = numOrNull('customVal');
+    const customUnit = (fd.get('customUnit') || 'cm').trim();
+    const note = (fd.get('note') || '').trim();
+
+    if (exId === '__new__') {
+      exName = (fd.get('newName') || '').trim();
+      if (!exName) { toast('Enter a drill/activity name'); return; }
+      exId = global.DB.uid('ex');
+      await global.DB.db.exercises.put({
+        id: exId, name: exName, categoryId: 'cat_sport', isFavorite: false,
+        weightIncrement: 2.5, defaultRestSec: 60, unilateralMode: 'bilateral', linkGroupId: null,
+        tracking: {
+          weight: false, reps: reps !== null, band: false, distance: false, time: false,
+          durationMin: durationMin !== null, hold: false, breaths: false, rir: false,
+          rpe: rpe !== null, custom: customVal !== null
+        },
+        customUnit, timerPreset: null, primaryMuscles: [], secondaryMuscles: [],
+        dossier: { target: '', setup: '', execution: '', why: '', whyNot: '', mistake: '' },
+        media: null, lastUsed: AppState.currentDate
+      });
+    } else {
+      const ex = await global.DB.db.exercises.get(exId);
+      exName = ex ? ex.name : exId;
+      if (ex) {
+        ex.lastUsed = AppState.currentDate;
+        if (customVal !== null && customUnit) ex.customUnit = customUnit;
+        await global.DB.db.exercises.put(ex);
+      }
+    }
+
+    const sessId = global.DB.uid('act');
+    const now = Date.now();
+    const durSec = durationMin ? durationMin * 60 : 0;
+
+    await global.DB.db.sessions.put({
+      id: sessId,
+      kind: 'activity',
+      date: AppState.currentDate,
+      name: exName,
+      startedAt: durSec ? now - durSec * 1000 : now,
+      endedAt: now,
+      durationSec: durSec,
+      rpe,
+      note
+    });
+
+    const existingCount = (await global.DB.db.sets.where('date').equals(AppState.currentDate).toArray()).length;
+    for (let i = 0; i < setsCount; i++) {
+      await global.DB.db.sets.put({
+        id: global.DB.uid('set'),
+        date: AppState.currentDate,
+        sessionId: sessId,
+        exerciseId: exId,
+        sortOrder: existingCount + i + 1,
+        setType: 'N', side: null,
+        weight: null, reps, bandId: null, distance: null, timeSec: null,
+        durationMin: i === 0 ? durationMin : null,
+        holdSec: null, breaths: null, rir: null, rpe,
+        customVal, qualityTags: [], comment: i === 0 ? note : '', completed: true
+      });
+    }
+
+    await global.DB.touchModified();
+    closeModal();
+    await renderDailyLog();
+    toast(`Saved activity: ${exName}`);
+  }
+
   async function renderSideInspector(exId) {
     AppState.selectedExerciseId = exId;
     const panel = document.getElementById('log-side-inspector');
@@ -827,20 +1164,23 @@
       ${ex.dossier?.execution ? `<p class="text-sm" style="margin:6px 0;"><strong>Execution:</strong> ${esc(ex.dossier.execution)}</p>` : ''}
       ${ex.dossier?.mistake ? `<p class="text-xs" style="color:var(--amber);margin:6px 0;"><strong>Avoid:</strong> ${esc(ex.dossier.mistake)}</p>` : ''}
       <h4 class="form-label" style="margin-top:14px;">RECENT HISTORY</h4>
-      ${recentDates.length ? recentDates.map((d) => `<div style="padding:7px 0;border-bottom:1px solid var(--border-subtle);"><div class="text-xs mono muted">${d}</div><div class="text-sm mono">${sets.filter((s) => s.date === d).map((s) => formatSetBrief(s, bandMap)).join(' · ')}</div></div>`).join('') : '<p class="text-xs muted">No history yet.</p>'}
+      ${recentDates.length ? recentDates.map((d) => `<div style="padding:7px 0;border-bottom:1px solid var(--border-subtle);"><div class="text-xs mono muted">${d}</div><div class="text-sm mono">${sets.filter((s) => s.date === d).map((s) => formatSetBrief(s, bandMap, ex)).join(' · ')}</div></div>`).join('') : '<p class="text-xs muted">No history yet.</p>'}
     `;
     refreshIcons();
   }
 
-  function formatSetBrief(s, bandMap = {}) {
+  function formatSetBrief(s, bandMap = {}, ex = null) {
     const bits = [];
     if (s.side) bits.push(s.side);
     if (s.weight != null && s.weight !== '') bits.push(`${s.weight}kg`);
     if (s.bandId && bandMap[s.bandId]) bits.push(bandMap[s.bandId].name.split(' ')[0]);
     if (s.reps != null && s.reps !== '') bits.push(`×${s.reps}`);
+    if (s.durationMin) bits.push(`${s.durationMin}m`);
     if (s.holdSec) bits.push(`${s.holdSec}s`);
     if (s.breaths) bits.push(`${s.breaths}br`);
     if (s.distance) bits.push(`${s.distance}m`);
+    if (s.timeSec) bits.push(`${global.TimerEngine.formatSec(s.timeSec)}`);
+    if (s.customVal != null && s.customVal !== '') bits.push(`${s.customVal}${ex?.customUnit || ''}`);
     return bits.join(' ') || '1 set';
   }
 
@@ -868,7 +1208,7 @@
   }
 
   // ==========================================================================
-  // SET EDITOR MODAL, DOSSIER & EXERCISE EDITOR
+  // SET EDITOR, DOSSIER & EXERCISE EDITOR (Supporting durationMin, rpe, custom)
   // ==========================================================================
   async function openSetModal(exId, setId = null) {
     const [ex, bands, qTags, allExSets] = await Promise.all([
@@ -908,10 +1248,13 @@
           ${t.weight ? `<div class="form-group"><label class="form-label">Weight (${AppState.uiConfig.weightUnit})</label><input type="number" step="0.25" name="weight" class="input mono" value="${existing?.weight ?? prevSet.weight ?? ''}" /></div>` : ''}
           ${t.band ? `<div class="form-group"><label class="form-label">Band</label><select name="bandId" class="select"><option value="">None</option>${bands.map((b) => `<option value="${b.id}" ${(existing?.bandId ?? prevSet.bandId) === b.id ? 'selected' : ''}>${esc(b.name)} (~${b.kgEstimate}kg)</option>`).join('')}</select></div>` : ''}
           ${t.reps ? `<div class="form-group"><label class="form-label">Reps</label><input type="number" step="1" name="reps" class="input mono" value="${existing?.reps ?? prevSet.reps ?? ''}" /></div>` : ''}
+          ${t.durationMin ? `<div class="form-group"><label class="form-label">Duration (min)</label><input type="number" step="1" name="durationMin" class="input mono" value="${existing?.durationMin ?? prevSet.durationMin ?? ''}" /></div>` : ''}
           ${t.hold ? `<div class="form-group"><label class="form-label">Hold (sec)</label><input type="number" step="1" name="holdSec" class="input mono" value="${existing?.holdSec ?? prevSet.holdSec ?? ''}" /></div>` : ''}
           ${t.breaths ? `<div class="form-group"><label class="form-label">Breaths</label><input type="number" step="1" name="breaths" class="input mono" value="${existing?.breaths ?? prevSet.breaths ?? 5}" /></div>` : ''}
           ${t.distance ? `<div class="form-group"><label class="form-label">Distance (${AppState.uiConfig.distanceUnit})</label><input type="number" step="1" name="distance" class="input mono" value="${existing?.distance ?? prevSet.distance ?? ''}" /></div>` : ''}
           ${t.time ? `<div class="form-group"><label class="form-label">Time (sec)</label><input type="number" step="1" name="timeSec" class="input mono" value="${existing?.timeSec ?? prevSet.timeSec ?? ''}" /></div>` : ''}
+          ${t.custom ? `<div class="form-group"><label class="form-label">Measure (${esc(ex.customUnit || 'cm')})</label><input type="number" step="0.5" name="customVal" class="input mono" value="${existing?.customVal ?? prevSet.customVal ?? ''}" /></div>` : ''}
+          ${t.rpe ? `<div class="form-group"><label class="form-label">RPE (1–10)</label><input type="number" step="0.5" min="1" max="10" name="rpe" class="input mono" value="${existing?.rpe ?? prevSet.rpe ?? ''}" /></div>` : ''}
         </div>
         <div class="form-group">
           <label class="form-label">Quality Tags</label>
@@ -941,12 +1284,15 @@
 
     await global.DB.db.sets.put({
       id: setId || global.DB.uid('set'),
-      date: AppState.currentDate, exerciseId: exId,
+      date: AppState.currentDate,
+      sessionId: existing?.sessionId || (AppState.activeWorkout.running ? AppState.activeWorkout.sessionId : null),
+      exerciseId: exId,
       sortOrder: existing ? existing.sortOrder : (todaySets.length + 1),
       setType: fd.get('setType') || 'N', side: fd.get('side') || null,
       weight: numOrNull('weight'), reps: numOrNull('reps'), bandId: fd.get('bandId') || null,
-      distance: numOrNull('distance'), timeSec: numOrNull('timeSec'),
+      distance: numOrNull('distance'), timeSec: numOrNull('timeSec'), durationMin: numOrNull('durationMin'),
       holdSec: numOrNull('holdSec'), breaths: numOrNull('breaths'), rir: numOrNull('rir'),
+      rpe: numOrNull('rpe'), customVal: numOrNull('customVal'),
       qualityTags: qTags, comment: (fd.get('comment') || '').trim(),
       completed: existing ? existing.completed : true
     });
@@ -990,12 +1336,18 @@
     ]);
     const e = ex || {
       id: '', name: '', categoryId: categories[0]?.id || '', isFavorite: false,
-      weightIncrement: 2.5, defaultRestSec: 60, unilateralMode: 'bilateral',
-      tracking: { weight: true, reps: true, band: false, distance: false, time: false, hold: false, breaths: false, rir: true },
+      weightIncrement: 2.5, defaultRestSec: 60, unilateralMode: 'bilateral', customUnit: 'cm',
+      tracking: { weight: true, reps: true, band: false, distance: false, time: false, durationMin: false, hold: false, breaths: false, rir: true, rpe: false, custom: false },
       timerPreset: null, primaryMuscles: [], secondaryMuscles: [],
       dossier: { target: '', setup: '', execution: '', why: '', whyNot: '', mistake: '' }, media: null
     };
     const t = e.tracking || {}, d = e.dossier || {}, tp = e.timerPreset || { mode: '', label: '', cycles: 1, phases: [] };
+
+    const trackList = [
+      ['weight', 'Weight'], ['reps', 'Reps'], ['band', 'Band'], ['distance', 'Distance'],
+      ['time', 'Time (s)'], ['durationMin', 'Duration (min)'], ['hold', 'Hold (s)'],
+      ['breaths', 'Breaths'], ['rir', 'RIR'], ['rpe', 'RPE'], ['custom', 'Custom Measure']
+    ];
 
     openModal(exId ? 'Edit Exercise' : 'New Exercise', `
       ${!exId ? `<div class="card" style="padding:10px;margin-bottom:14px;background:var(--bg-input);"><div class="form-label">ONLINE EXERCISE FETCHER</div><div style="display:flex;gap:6px;"><input type="text" id="online-ex-query" class="input" placeholder="Search Wger (e.g. Squat)..." /><button type="button" class="btn btn-secondary" data-action="search-online-exercise">Fetch</button></div><div id="online-ex-results" style="margin-top:8px;"></div></div>` : ''}
@@ -1005,11 +1357,12 @@
           <div class="form-group"><label class="form-label">Category</label><select name="categoryId" class="select">${categories.map((c) => `<option value="${c.id}" ${e.categoryId === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></div>
           <div class="form-group"><label class="form-label">Side Mode</label><select name="unilateralMode" class="select"><option value="bilateral" ${e.unilateralMode === 'bilateral' ? 'selected' : ''}>Bilateral</option><option value="split_lr" ${e.unilateralMode === 'split_lr' ? 'selected' : ''}>Single-Card L/R Split</option><option value="linked" ${e.unilateralMode === 'linked' ? 'selected' : ''}>Linked Separate Side</option></select></div>
         </div>
-        <div class="form-grid-2">
-          <div class="form-group"><label class="form-label">Default Rest (sec)</label><input type="number" name="defaultRestSec" class="input mono" value="${e.defaultRestSec ?? 60}" /></div>
-          <div class="form-group"><label class="form-label">Weight Increment</label><input type="number" step="0.25" name="weightIncrement" class="input mono" value="${e.weightIncrement ?? 2.5}" /></div>
+        <div class="form-grid-3">
+          <div class="form-group"><label class="form-label">Rest (sec)</label><input type="number" name="defaultRestSec" class="input mono" value="${e.defaultRestSec ?? 60}" /></div>
+          <div class="form-group"><label class="form-label">Increment</label><input type="number" step="0.25" name="weightIncrement" class="input mono" value="${e.weightIncrement ?? 2.5}" /></div>
+          <div class="form-group"><label class="form-label">Custom Unit</label><input type="text" name="customUnit" class="input mono" value="${esc(e.customUnit || 'cm')}" placeholder="cm / km" /></div>
         </div>
-        <div class="form-group"><label class="form-label">Tracking Fields</label><div style="display:flex;flex-wrap:wrap;gap:6px;">${['weight', 'reps', 'band', 'distance', 'time', 'hold', 'breaths', 'rir'].map((k) => `<label class="chip ${t[k] ? 'active' : ''}" style="cursor:pointer;"><input type="checkbox" name="track_${k}" ${t[k] ? 'checked' : ''} style="display:none;" onchange="this.parentElement.classList.toggle('active', this.checked)" />${k.toUpperCase()}</label>`).join('')}</div></div>
+        <div class="form-group"><label class="form-label">Tracking Fields</label><div style="display:flex;flex-wrap:wrap;gap:6px;">${trackList.map(([k, lbl]) => `<label class="chip ${t[k] ? 'active' : ''}" style="cursor:pointer;"><input type="checkbox" name="track_${k}" ${t[k] ? 'checked' : ''} style="display:none;" onchange="this.parentElement.classList.toggle('active', this.checked)" />${lbl}</label>`).join('')}</div></div>
         <div class="form-group"><label class="form-label">Demo Media (Optional)</label><div class="form-grid-2"><select name="mediaType" id="ex-ed-media-type" class="select"><option value="" ${!e.media ? 'selected' : ''}>None</option><option value="youtube" ${e.media?.type === 'youtube' ? 'selected' : ''}>YouTube URL</option><option value="url" ${e.media?.type === 'url' ? 'selected' : ''}>Direct Image/GIF/MP4 URL</option><option value="blob" ${e.media?.type === 'blob' ? 'selected' : ''}>Offline Local File</option></select><input type="text" name="mediaValue" id="ex-ed-media-val" class="input" value="${esc(e.media?.value || '')}" placeholder="URL..." /></div><input type="file" id="ex-ed-media-file" accept="image/*,video/*" class="input" style="margin-top:6px;padding:6px;" /></div>
         <div class="form-group"><label class="form-label">Anatomical Atlas IDs</label><div class="form-grid-2"><input type="text" name="primaryMuscles" class="input mono text-xs" value="${esc((e.primaryMuscles || []).join(', '))}" placeholder="Primary" /><input type="text" name="secondaryMuscles" class="input mono text-xs" value="${esc((e.secondaryMuscles || []).join(', '))}" placeholder="Secondary" /></div></div>
         <div class="form-group"><label class="form-label">Active Timer Preset</label><div class="form-grid-3"><select name="timerMode" class="select"><option value="" ${!tp.mode ? 'selected' : ''}>None</option><option value="hold" ${tp.mode === 'hold' ? 'selected' : ''}>Hold</option><option value="interval" ${tp.mode === 'interval' ? 'selected' : ''}>Interval</option><option value="breathing" ${tp.mode === 'breathing' ? 'selected' : ''}>Breathing</option><option value="tempo" ${tp.mode === 'tempo' ? 'selected' : ''}>Tempo</option></select><input type="text" name="timerLabel" class="input" value="${esc(tp.label || '')}" placeholder="Label" /><input type="number" name="timerCycles" class="input mono" value="${tp.cycles || 1}" /></div><input type="text" name="timerPhases" class="input mono text-xs" style="margin-top:6px;" value="${esc((tp.phases || []).map((p) => `${p.name}:${p.sec}`).join(', '))}" placeholder="Phases: Hold:45" /></div>
@@ -1027,7 +1380,9 @@
     const exId = form.getAttribute('data-ex-id') || global.DB.uid('ex');
     const existing = await global.DB.db.exercises.get(exId);
     const tracking = {};
-    for (const k of ['weight', 'reps', 'band', 'distance', 'time', 'hold', 'breaths', 'rir']) tracking[k] = fd.get(`track_${k}`) === 'on';
+    for (const k of ['weight', 'reps', 'band', 'distance', 'time', 'durationMin', 'hold', 'breaths', 'rir', 'rpe', 'custom']) {
+      tracking[k] = fd.get(`track_${k}`) === 'on';
+    }
 
     let timerPreset = null;
     if (fd.get('timerMode')) {
@@ -1055,6 +1410,7 @@
       unilateralMode: fd.get('unilateralMode') || 'bilateral',
       defaultRestSec: Number(fd.get('defaultRestSec')) || 60,
       weightIncrement: Number(fd.get('weightIncrement')) || 2.5,
+      customUnit: (fd.get('customUnit') || 'cm').trim(),
       tracking, timerPreset, primaryMuscles: parseList(fd.get('primaryMuscles')), secondaryMuscles: parseList(fd.get('secondaryMuscles')),
       dossier: { target: (fd.get('target') || '').trim(), setup: (fd.get('setup') || '').trim(), execution: (fd.get('execution') || '').trim(), why: (fd.get('why') || '').trim(), whyNot: (fd.get('whyNot') || '').trim(), mistake: (fd.get('mistake') || '').trim() },
       media
@@ -1068,7 +1424,7 @@
   }
 
   // ==========================================================================
-  // VIEW 2: TRUE FITNOTES 2-LEVEL ROUTINES (Program -> Days -> Categorized Picker + 3 Modes)
+  // VIEW 2: 2-LEVEL FITNOTES ROUTINES
   // ==========================================================================
   async function renderRoutinesView() {
     const sub = AppState.subtabs.routines;
@@ -1089,66 +1445,52 @@
       vp.innerHTML = `
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px;flex-wrap:wrap;">
           <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-            ${programs.map((p) => `
-              <button class="chip ${activeProg?.id === p.id ? 'active' : ''}" data-action="select-program" data-prog-id="${p.id}">
-                ${esc(p.name)} (${(p.days || []).length})
-              </button>
-            `).join('')}
+            ${programs.map((p) => `<button class="chip ${activeProg?.id === p.id ? 'active' : ''}" data-action="select-program" data-prog-id="${p.id}">${esc(p.name)} (${(p.days || []).length})</button>`).join('')}
           </div>
           <button class="btn btn-sm btn-primary" data-action="open-program-editor"><i data-lucide="plus"></i> New Routine</button>
         </div>
 
         ${activeProg ? `
           <div class="card" style="padding:10px 12px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;background:rgba(20,184,166,0.06);">
-            <div>
-              <strong style="font-size:15px;">${esc(activeProg.name)}</strong>
-              <div class="text-xs muted">${(activeProg.days || []).length} workout days in this routine</div>
-            </div>
+            <div><strong style="font-size:15px;">${esc(activeProg.name)}</strong><div class="text-xs muted">${(activeProg.days || []).length} workout days</div></div>
             <div style="display:flex;gap:6px;">
               <button class="btn btn-sm btn-primary" data-action="open-day-editor" data-prog-id="${activeProg.id}"><i data-lucide="plus"></i> Add Day</button>
-              <button class="icon-btn sm" data-action="open-program-editor" data-prog-id="${activeProg.id}" title="Rename / Delete Routine"><i data-lucide="pencil"></i></button>
+              <button class="icon-btn sm" data-action="open-program-editor" data-prog-id="${activeProg.id}"><i data-lucide="pencil"></i></button>
             </div>
           </div>
 
           ${(activeProg.days || []).map((day, dIdx) => `
             <div class="card">
               <div class="card-header" style="flex-wrap:wrap;">
-                <div>
-                  ${day.dayHint ? `<span class="badge badge-teal">${esc(day.dayHint)}</span>` : ''}
-                  <strong style="margin-left:${day.dayHint ? '6px' : '0'};">${esc(day.name)}</strong>
-                </div>
+                <div>${day.dayHint ? `<span class="badge badge-teal">${esc(day.dayHint)}</span>` : ''}<strong style="margin-left:${day.dayHint ? '6px' : '0'};">${esc(day.name)}</strong></div>
                 <div style="display:flex;gap:4px;flex-wrap:wrap;align-items:center;">
                   <button class="btn btn-sm btn-primary" data-action="start-routine-day" data-prog-id="${activeProg.id}" data-day-id="${day.id}"><i data-lucide="play"></i> Start</button>
                   <button class="btn btn-sm btn-secondary" data-action="open-add-ex-to-day" data-prog-id="${activeProg.id}" data-day-id="${day.id}">+ Exercise</button>
-                  <button class="icon-btn xs" data-action="move-routine-day" data-prog-id="${activeProg.id}" data-day-idx="${dIdx}" data-dir="-1" title="Move Up"><i data-lucide="arrow-up"></i></button>
-                  <button class="icon-btn xs" data-action="move-routine-day" data-prog-id="${activeProg.id}" data-day-idx="${dIdx}" data-dir="1" title="Move Down"><i data-lucide="arrow-down"></i></button>
-                  <button class="icon-btn xs" data-action="open-day-editor" data-prog-id="${activeProg.id}" data-day-id="${day.id}" title="Rename/Delete Day"><i data-lucide="pencil"></i></button>
+                  <button class="icon-btn xs" data-action="move-routine-day" data-prog-id="${activeProg.id}" data-day-idx="${dIdx}" data-dir="-1"><i data-lucide="arrow-up"></i></button>
+                  <button class="icon-btn xs" data-action="move-routine-day" data-prog-id="${activeProg.id}" data-day-idx="${dIdx}" data-dir="1"><i data-lucide="arrow-down"></i></button>
+                  <button class="icon-btn xs" data-action="open-day-editor" data-prog-id="${activeProg.id}" data-day-id="${day.id}"><i data-lucide="pencil"></i></button>
                 </div>
               </div>
-
               ${(day.items || []).length ? (day.items || []).map((it, iIdx) => {
                 const ex = exMap[it.exerciseId];
-                const modeBadge = it.mode === 'predefined'
-                  ? `Predefined (${(it.presetSets || []).length} sets)`
-                  : (it.mode === 'on_the_fly' ? 'On the Fly' : 'Copy Previous');
-                const previewStr = it.mode === 'predefined' && (it.presetSets || []).length
-                  ? ' · ' + it.presetSets.slice(0, 3).map((ps) => formatSetBrief(ps, bandMap)).join(', ')
-                  : '';
+                if (!ex) return '';
+                const modeBadge = it.mode === 'predefined' ? `Predefined (${(it.presetSets || []).length} sets)` : (it.mode === 'on_the_fly' ? 'On the Fly' : 'Copy Previous');
+                const previewStr = it.mode === 'predefined' && (it.presetSets || []).length ? ' · ' + it.presetSets.slice(0, 3).map((ps) => formatSetBrief(ps, bandMap, ex)).join(', ') : '';
                 return `
                   <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 0;border-bottom:1px solid rgba(148,163,184,0.08);">
                     <div style="min-width:0;flex:1;cursor:pointer;" data-action="open-day-item-config" data-prog-id="${activeProg.id}" data-day-id="${day.id}" data-item-idx="${iIdx}">
-                      <div class="text-sm"><strong>${esc(ex ? ex.name : it.exerciseId)}</strong></div>
+                      <div class="text-sm"><strong>${esc(ex.name)}</strong></div>
                       <div class="text-xs muted mono">${modeBadge}${esc(previewStr)}</div>
                     </div>
                     <div style="display:flex;gap:2px;flex-shrink:0;">
                       <button class="icon-btn xs" data-action="move-day-item" data-prog-id="${activeProg.id}" data-day-id="${day.id}" data-item-idx="${iIdx}" data-dir="-1"><i data-lucide="chevron-up"></i></button>
                       <button class="icon-btn xs" data-action="move-day-item" data-prog-id="${activeProg.id}" data-day-id="${day.id}" data-item-idx="${iIdx}" data-dir="1"><i data-lucide="chevron-down"></i></button>
-                      <button class="icon-btn xs" data-action="open-day-item-config" data-prog-id="${activeProg.id}" data-day-id="${day.id}" data-item-idx="${iIdx}" title="Configure Mode & Sets"><i data-lucide="sliders-horizontal"></i></button>
+                      <button class="icon-btn xs" data-action="open-day-item-config" data-prog-id="${activeProg.id}" data-day-id="${day.id}" data-item-idx="${iIdx}"><i data-lucide="sliders-horizontal"></i></button>
                       <button class="icon-btn xs danger" data-action="remove-day-item" data-prog-id="${activeProg.id}" data-day-id="${day.id}" data-item-idx="${iIdx}"><i data-lucide="x"></i></button>
                     </div>
                   </div>
                 `;
-              }).join('') : '<p class="text-xs muted" style="margin:4px 0 0;">No exercises in this day yet. Tap + Exercise.</p>'}
+              }).join('') : '<p class="text-xs muted" style="margin:4px 0 0;">No exercises yet. Tap + Exercise.</p>'}
             </div>
           `).join('')}
         ` : '<div class="empty-state"><p>Create your first Routine above.</p></div>'}
@@ -1183,139 +1525,77 @@
     } else if (sub === 'categories-db') {
       const categories = await global.DB.db.categories.orderBy('sortOrder').toArray();
       vp.innerHTML = `
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
-          <h3 style="margin:0;">Categories</h3>
-          <button class="btn btn-sm btn-primary" data-action="open-category-editor"><i data-lucide="plus"></i> New Category</button>
-        </div>
-        ${categories.map((c) => `
-          <div class="card" style="padding:10px 12px;display:flex;align-items:center;justify-content:space-between;">
-            <div style="display:flex;align-items:center;gap:10px;"><span class="cat-dot" style="width:14px;height:14px;background:${c.color}"></span><strong>${esc(c.name)}</strong></div>
-            <div style="display:flex;gap:4px;">
-              <button class="icon-btn sm" data-action="open-category-editor" data-cat-id="${c.id}"><i data-lucide="pencil"></i></button>
-              <button class="icon-btn sm danger" data-action="delete-category" data-cat-id="${c.id}"><i data-lucide="trash-2"></i></button>
-            </div>
-          </div>
-        `).join('')}
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;"><h3 style="margin:0;">Categories</h3><button class="btn btn-sm btn-primary" data-action="open-category-editor"><i data-lucide="plus"></i> New Category</button></div>
+        ${categories.map((c) => `<div class="card" style="padding:10px 12px;display:flex;align-items:center;justify-content:space-between;"><div style="display:flex;align-items:center;gap:10px;"><span class="cat-dot" style="width:14px;height:14px;background:${c.color}"></span><strong>${esc(c.name)}</strong></div><div style="display:flex;gap:4px;"><button class="icon-btn sm" data-action="open-category-editor" data-cat-id="${c.id}"><i data-lucide="pencil"></i></button><button class="icon-btn sm danger" data-action="delete-category" data-cat-id="${c.id}"><i data-lucide="trash-2"></i></button></div></div>`).join('')}
       `;
     } else if (sub === 'phases-db') {
       const [phases, protocols] = await Promise.all([global.DB.db.phases.orderBy('sortOrder').toArray(), global.DB.db.matchProtocols.toArray()]);
       vp.innerHTML = `
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
-          <h3 style="margin:0;">Training Phases & Milestones</h3>
-          <button class="btn btn-sm btn-primary" data-action="open-phase-editor"><i data-lucide="plus"></i> Add Phase</button>
-        </div>
-        ${phases.map((p) => `
-          <div class="card" style="${p.active ? 'border-color:var(--accent);' : ''}">
-            <div class="card-header">
-              <div><span class="badge ${p.active ? 'badge-teal' : ''}">${esc(p.months)}</span><strong style="margin-left:6px;">${esc(p.name)}</strong></div>
-              <div style="display:flex;gap:4px;">
-                ${!p.active ? `<button class="btn btn-sm btn-secondary" data-action="set-active-phase" data-ph-id="${p.id}">Set Active</button>` : '<span class="badge badge-success">Active</span>'}
-                <button class="icon-btn sm" data-action="open-phase-editor" data-ph-id="${p.id}"><i data-lucide="pencil"></i></button>
-                <button class="icon-btn sm danger" data-action="delete-phase" data-ph-id="${p.id}"><i data-lucide="trash-2"></i></button>
-              </div>
-            </div>
-            <p class="text-sm muted" style="margin:4px 0 8px;">${esc(p.objective)}</p>
-            <div class="text-xs" style="color:var(--amber);margin-bottom:10px;"><strong>Note:</strong> ${esc(p.loadingNote)}</div>
-            ${(p.milestones || []).map((m) => `<label style="display:flex;align-items:center;gap:8px;padding:5px 0;cursor:pointer;"><input type="checkbox" ${m.done ? 'checked' : ''} data-action="toggle-milestone" data-ph-id="${p.id}" data-ms-id="${m.id}" /><span class="text-sm ${m.done ? 'muted' : ''}" style="${m.done ? 'text-decoration:line-through;' : ''}">${esc(m.label)}</span></label>`).join('')}
-          </div>
-        `).join('')}
-        <div style="display:flex;justify-content:space-between;align-items:center;margin:18px 0 10px;">
-          <h3 style="margin:0;">Match / Court Protocols</h3>
-          <button class="btn btn-sm btn-secondary" data-action="open-match-editor">Edit Protocol</button>
-        </div>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;"><h3 style="margin:0;">Training Phases & Milestones</h3><button class="btn btn-sm btn-primary" data-action="open-phase-editor"><i data-lucide="plus"></i> Add Phase</button></div>
+        ${phases.map((p) => `<div class="card" style="${p.active ? 'border-color:var(--accent);' : ''}"><div class="card-header"><div><span class="badge ${p.active ? 'badge-teal' : ''}">${esc(p.months)}</span><strong style="margin-left:6px;">${esc(p.name)}</strong></div><div style="display:flex;gap:4px;">${!p.active ? `<button class="btn btn-sm btn-secondary" data-action="set-active-phase" data-ph-id="${p.id}">Set Active</button>` : '<span class="badge badge-success">Active</span>'}<button class="icon-btn sm" data-action="open-phase-editor" data-ph-id="${p.id}"><i data-lucide="pencil"></i></button><button class="icon-btn sm danger" data-action="delete-phase" data-ph-id="${p.id}"><i data-lucide="trash-2"></i></button></div></div><p class="text-sm muted" style="margin:4px 0 8px;">${esc(p.objective)}</p><div class="text-xs" style="color:var(--amber);margin-bottom:10px;"><strong>Note:</strong> ${esc(p.loadingNote)}</div>${(p.milestones || []).map((m) => `<label style="display:flex;align-items:center;gap:8px;padding:5px 0;cursor:pointer;"><input type="checkbox" ${m.done ? 'checked' : ''} data-action="toggle-milestone" data-ph-id="${p.id}" data-ms-id="${m.id}" /><span class="text-sm ${m.done ? 'muted' : ''}" style="${m.done ? 'text-decoration:line-through;' : ''}">${esc(m.label)}</span></label>`).join('')}</div>`).join('')}
+        <div style="display:flex;justify-content:space-between;align-items:center;margin:18px 0 10px;"><h3 style="margin:0;">Match / Court Protocols</h3><button class="btn btn-sm btn-secondary" data-action="open-match-editor">Edit Protocol</button></div>
         ${protocols.map((mp) => `<div class="card"><strong>${esc(mp.name)}</strong><p class="text-xs muted">${esc(mp.ruleNote)}</p></div>`).join('')}
       `;
     }
     refreshIcons();
   }
 
-  // FitNotes-Style Categorized Exercise Picker for a Routine Day
   async function openCategorizedPickerForDay(progId, dayId) {
-    const [categories, exercises] = await Promise.all([
-      global.DB.db.categories.orderBy('sortOrder').toArray(),
-      global.DB.db.exercises.orderBy('name').toArray()
-    ]);
-
+    const [categories, exercises] = await Promise.all([global.DB.db.categories.orderBy('sortOrder').toArray(), global.DB.db.exercises.orderBy('name').toArray()]);
     const groupsHTML = categories.map((cat) => {
       const catEx = exercises.filter((e) => e.categoryId === cat.id);
       if (!catEx.length) return '';
-      return `
-        <div style="margin-bottom:12px;">
-          <div style="display:flex;align-items:center;gap:6px;margin-bottom:6px;">
-            <span class="cat-dot" style="background:${cat.color}"></span>
-            <span class="form-label" style="margin:0;">${esc(cat.name)}</span>
-          </div>
-          ${catEx.map((ex) => `
-            <div class="picker-row" data-search="${esc((ex.name + ' ' + cat.name).toLowerCase())}" style="display:flex;justify-content:space-between;align-items:center;padding:8px 10px;border:1px solid var(--border-subtle);border-radius:8px;margin-bottom:5px;cursor:pointer;" data-action="pick-ex-for-day" data-prog-id="${progId}" data-day-id="${dayId}" data-ex-id="${ex.id}">
-              <strong class="text-sm">${esc(ex.name)}</strong>
-              <span class="badge">Select →</span>
-            </div>
-          `).join('')}
-        </div>
-      `;
+      return `<div style="margin-bottom:12px;"><div style="display:flex;align-items:center;gap:6px;margin-bottom:6px;"><span class="cat-dot" style="background:${cat.color}"></span><span class="form-label" style="margin:0;">${esc(cat.name)}</span></div>${catEx.map((ex) => `<div class="picker-row" data-search="${esc((ex.name + ' ' + cat.name).toLowerCase())}" style="display:flex;justify-content:space-between;align-items:center;padding:8px 10px;border:1px solid var(--border-subtle);border-radius:8px;margin-bottom:5px;cursor:pointer;" data-action="pick-ex-for-day" data-prog-id="${progId}" data-day-id="${dayId}" data-ex-id="${ex.id}"><strong class="text-sm">${esc(ex.name)}</strong><span class="badge">Select →</span></div>`).join('')}</div>`;
     }).join('');
-
-    openModal('Add Exercise to Day (By Category)', `
-      <div class="search-box" style="margin-bottom:12px;"><i data-lucide="search"></i><input type="text" id="picker-ex-search" placeholder="Search exercise or category..." /></div>
-      <div style="max-height:58dvh;overflow-y:auto;">${groupsHTML}</div>
-    `);
+    openModal('Add Exercise to Day (By Category)', `<div class="search-box" style="margin-bottom:12px;"><i data-lucide="search"></i><input type="text" id="picker-ex-search" placeholder="Search exercise or category..." /></div><div style="max-height:58dvh;overflow-y:auto;">${groupsHTML}</div>`);
   }
 
-  // FitNotes 3-Mode Set Population Configurator (Dynamic to Exercise Tracking Fields!)
   async function openDayItemConfigModal(progId, dayId, exId, itemIdx = null) {
-    const [prog, ex, bands] = await Promise.all([
-      global.DB.db.routines.get(progId),
-      global.DB.db.exercises.get(exId),
-      global.DB.db.bands.orderBy('sortOrder').toArray()
-    ]);
+    const [prog, ex, bands] = await Promise.all([global.DB.db.routines.get(progId), global.DB.db.exercises.get(exId), global.DB.db.bands.orderBy('sortOrder').toArray()]);
     if (!prog || !ex) return;
     const day = (prog.days || []).find((d) => d.id === dayId);
     const existingItem = itemIdx !== null ? day?.items?.[itemIdx] : null;
     const mode = existingItem?.mode || 'predefined';
-    const presetSets = existingItem?.presetSets?.length ? existingItem.presetSets : [{ weight: null, reps: null, holdSec: null, breaths: null, distance: null, timeSec: null, bandId: null, rir: null, side: null }];
+    const presetSets = existingItem?.presetSets?.length ? existingItem.presetSets : [{}];
     const t = ex.tracking || { weight: true, reps: true };
 
     const renderPresetRow = (ps, idx) => `
       <div class="preset-set-row" style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:7px;background:var(--bg-input);border-radius:8px;margin-bottom:6px;">
         <span class="badge mono">#${idx + 1}</span>
         ${ex.unilateralMode === 'split_lr' ? `<select class="select-sm ps-side"><option value="R" ${(ps.side || 'R') === 'R' ? 'selected' : ''}>R</option><option value="L" ${ps.side === 'L' ? 'selected' : ''}>L</option></select>` : ''}
-        ${t.weight ? `<input type="number" step="0.5" class="input mono text-xs ps-weight" style="width:74px;padding:6px;" value="${ps.weight ?? ''}" placeholder="kg" />` : ''}
+        ${t.weight ? `<input type="number" step="0.5" class="input mono text-xs ps-weight" style="width:72px;padding:6px;" value="${ps.weight ?? ''}" placeholder="kg" />` : ''}
         ${t.band ? `<select class="select-sm ps-band"><option value="">Band</option>${bands.map((b) => `<option value="${b.id}" ${ps.bandId === b.id ? 'selected' : ''}>${esc(b.name.split(' ')[0])}</option>`).join('')}</select>` : ''}
-        ${t.reps ? `<input type="number" class="input mono text-xs ps-reps" style="width:68px;padding:6px;" value="${ps.reps ?? ''}" placeholder="reps" />` : ''}
-        ${t.hold ? `<input type="number" class="input mono text-xs ps-hold" style="width:74px;padding:6px;" value="${ps.holdSec ?? ''}" placeholder="sec hold" />` : ''}
-        ${t.breaths ? `<input type="number" class="input mono text-xs ps-breaths" style="width:74px;padding:6px;" value="${ps.breaths ?? ''}" placeholder="breaths" />` : ''}
-        ${t.distance ? `<input type="number" class="input mono text-xs ps-dist" style="width:74px;padding:6px;" value="${ps.distance ?? ''}" placeholder="m" />` : ''}
-        ${t.time ? `<input type="number" class="input mono text-xs ps-time" style="width:74px;padding:6px;" value="${ps.timeSec ?? ''}" placeholder="sec" />` : ''}
-        ${t.rir ? `<input type="number" step="0.5" class="input mono text-xs ps-rir" style="width:64px;padding:6px;" value="${ps.rir ?? ''}" placeholder="RIR" />` : ''}
-        <button type="button" class="icon-btn xs danger" onclick="this.closest('.preset-set-row').remove()" title="Remove Set">×</button>
+        ${t.reps ? `<input type="number" class="input mono text-xs ps-reps" style="width:66px;padding:6px;" value="${ps.reps ?? ''}" placeholder="reps" />` : ''}
+        ${t.durationMin ? `<input type="number" class="input mono text-xs ps-dur" style="width:72px;padding:6px;" value="${ps.durationMin ?? ''}" placeholder="min" />` : ''}
+        ${t.hold ? `<input type="number" class="input mono text-xs ps-hold" style="width:72px;padding:6px;" value="${ps.holdSec ?? ''}" placeholder="sec" />` : ''}
+        ${t.breaths ? `<input type="number" class="input mono text-xs ps-breaths" style="width:72px;padding:6px;" value="${ps.breaths ?? ''}" placeholder="br" />` : ''}
+        ${t.distance ? `<input type="number" class="input mono text-xs ps-dist" style="width:72px;padding:6px;" value="${ps.distance ?? ''}" placeholder="m" />` : ''}
+        ${t.custom ? `<input type="number" step="0.5" class="input mono text-xs ps-custom" style="width:72px;padding:6px;" value="${ps.customVal ?? ''}" placeholder="${esc(ex.customUnit || 'cm')}" />` : ''}
+        ${t.rir ? `<input type="number" step="0.5" class="input mono text-xs ps-rir" style="width:60px;padding:6px;" value="${ps.rir ?? ''}" placeholder="RIR" />` : ''}
+        ${t.rpe ? `<input type="number" step="0.5" class="input mono text-xs ps-rpe" style="width:60px;padding:6px;" value="${ps.rpe ?? ''}" placeholder="RPE" />` : ''}
+        <button type="button" class="icon-btn xs danger" onclick="this.closest('.preset-set-row').remove()">×</button>
       </div>
     `;
 
     openModal(`Configure · ${ex.name}`, `
       <form id="day-item-config-form" data-prog-id="${progId}" data-day-id="${dayId}" data-ex-id="${exId}" data-item-idx="${itemIdx ?? ''}">
         <div class="form-group">
-          <label class="form-label">How should sets populate when starting this workout?</label>
+          <label class="form-label">Set Population Mode</label>
           <select name="mode" id="dic-mode-select" class="select" onchange="document.getElementById('dic-predefined-box').classList.toggle('hidden', this.value !== 'predefined')">
-            <option value="copy_prev" ${mode === 'copy_prev' ? 'selected' : ''}>1. Copy Previous Sets (Auto-loads your last session)</option>
-            <option value="predefined" ${mode === 'predefined' ? 'selected' : ''}>2. Use Predefined Sets (Custom sets for this exercise)</option>
-            <option value="on_the_fly" ${mode === 'on_the_fly' ? 'selected' : ''}>3. On the Fly (Blank — record sets during workout)</option>
+            <option value="copy_prev" ${mode === 'copy_prev' ? 'selected' : ''}>1. Copy Previous Sets</option>
+            <option value="predefined" ${mode === 'predefined' ? 'selected' : ''}>2. Use Predefined Sets</option>
+            <option value="on_the_fly" ${mode === 'on_the_fly' ? 'selected' : ''}>3. On the Fly (Blank)</option>
           </select>
         </div>
-
         <div id="dic-predefined-box" class="${mode === 'predefined' ? '' : 'hidden'}">
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-            <span class="form-label" style="margin:0;">PREDEFINED SETS (${Object.keys(t).filter((k) => t[k]).join(', ').toUpperCase()})</span>
+            <span class="form-label" style="margin:0;">PREDEFINED SETS</span>
             <button type="button" class="btn btn-sm btn-secondary" data-action="add-preset-row" data-ex-id="${exId}">+ Add Set</button>
           </div>
-          <div id="dic-preset-rows">
-            ${presetSets.map((ps, i) => renderPresetRow(ps, i)).join('')}
-          </div>
+          <div id="dic-preset-rows">${presetSets.map((ps, i) => renderPresetRow(ps, i)).join('')}</div>
         </div>
       </form>
-    `, `
-      <button class="btn btn-ghost" data-action="close-modal">Cancel</button>
-      <button class="btn btn-primary" data-action="save-day-item-config">Save to Day</button>
-    `);
+    `, `<button class="btn btn-ghost" data-action="close-modal">Cancel</button><button class="btn btn-primary" data-action="save-day-item-config">Save to Day</button>`);
   }
 
   async function startRoutineDay(progId, dayId) {
@@ -1323,6 +1603,7 @@
     const day = prog?.days?.find((d) => d.id === dayId);
     if (!day) return;
 
+    const newSessId = global.DB.uid('sess');
     const w = await getOrCreateWorkoutMeta(AppState.currentDate);
     const existingDaySets = await global.DB.db.sets.where('date').equals(AppState.currentDate).toArray();
     let orderCounter = existingDaySets.length;
@@ -1331,35 +1612,32 @@
       if (!w.exerciseOrder.includes(item.exerciseId)) w.exerciseOrder.push(item.exerciseId);
       if (item.supersetGroup) { w.supersets = w.supersets || {}; w.supersets[item.exerciseId] = item.supersetGroup; }
 
-      if (existingDaySets.some((s) => s.exerciseId === item.exerciseId)) continue;
+      if (item.mode === 'on_the_fly') continue;
 
-      if (item.mode === 'on_the_fly') {
-        continue; // Leave blank for on-the-fly logging
-      } else if (item.mode === 'copy_prev') {
+      if (item.mode === 'copy_prev') {
         const hist = await global.DB.db.sets.where('exerciseId').equals(item.exerciseId).toArray();
         const prevDates = [...new Set(hist.filter((s) => s.date < AppState.currentDate).map((s) => s.date))].sort();
         const lastDate = prevDates[prevDates.length - 1];
         if (lastDate) {
-          const prevSets = hist.filter((s) => s.date === lastDate).sort((a, b) => a.sortOrder - b.sortOrder);
-          for (const ps of prevSets) {
+          for (const ps of hist.filter((s) => s.date === lastDate).sort((a, b) => a.sortOrder - b.sortOrder)) {
             orderCounter++;
-            await global.DB.db.sets.put({ ...ps, id: global.DB.uid('set'), date: AppState.currentDate, sortOrder: orderCounter, completed: false });
+            await global.DB.db.sets.put({ ...ps, id: global.DB.uid('set'), sessionId: newSessId, date: AppState.currentDate, sortOrder: orderCounter, completed: false });
           }
         } else {
-          // No history yet — seed 1 empty starter row
           orderCounter++;
-          await global.DB.db.sets.put({ id: global.DB.uid('set'), date: AppState.currentDate, exerciseId: item.exerciseId, sortOrder: orderCounter, setType: 'N', qualityTags: [], comment: '', completed: false });
+          await global.DB.db.sets.put({ id: global.DB.uid('set'), sessionId: newSessId, date: AppState.currentDate, exerciseId: item.exerciseId, sortOrder: orderCounter, setType: 'N', qualityTags: [], comment: '', completed: false });
         }
       } else if (item.mode === 'predefined') {
         const list = Array.isArray(item.presetSets) && item.presetSets.length ? item.presetSets : [{}];
         for (const ps of list) {
           orderCounter++;
           await global.DB.db.sets.put({
-            id: global.DB.uid('set'), date: AppState.currentDate, exerciseId: item.exerciseId, sortOrder: orderCounter,
+            id: global.DB.uid('set'), sessionId: newSessId, date: AppState.currentDate, exerciseId: item.exerciseId, sortOrder: orderCounter,
             setType: ps.setType || 'N', side: ps.side || null,
             weight: ps.weight ?? null, reps: ps.reps ?? null, bandId: ps.bandId || null,
-            distance: ps.distance ?? null, timeSec: ps.timeSec ?? null,
+            distance: ps.distance ?? null, timeSec: ps.timeSec ?? null, durationMin: ps.durationMin ?? null,
             holdSec: ps.holdSec ?? null, breaths: ps.breaths ?? null, rir: ps.rir ?? null,
+            rpe: ps.rpe ?? null, customVal: ps.customVal ?? null,
             qualityTags: [], comment: '', completed: false
           });
         }
@@ -1369,24 +1647,23 @@
     await global.DB.db.workouts.put(w);
     await global.DB.touchModified();
     closeModal();
-    await startActiveWorkout(day.name);
+    await startActiveWorkout(day.name, { id: newSessId, name: day.name, date: AppState.currentDate, startedAt: Date.now() });
   }
 
   // ==========================================================================
-  // VIEW 4: ANALYTICS (Calendar + 13 Graphs + PRs + Breakdown + L/R SYMMETRY)
+  // VIEW 4: ANALYTICS (Calendar, 15 Graphs, PRs & Goals, Breakdown, L/R Symmetry)
   // ==========================================================================
   async function renderAnalyticsView() {
     const sub = AppState.subtabs.analytics;
     document.querySelectorAll('#view-analytics .subtab').forEach((b) => b.classList.toggle('active', b.getAttribute('data-subtab') === sub));
     const vp = document.getElementById('analytics-viewport');
-    const [exercises, categories, sets, sessions, bands, goals, bodyMetrics, bodyLogs] = await Promise.all([
+    const [exercises, categories, sets, sessions, bands, goals, bodyLogs] = await Promise.all([
       global.DB.db.exercises.orderBy('name').toArray(),
       global.DB.db.categories.toArray(),
       global.DB.db.sets.toArray(),
       global.DB.db.sessions.toArray(),
       global.DB.db.bands.toArray(),
       global.DB.db.goals.toArray(),
-      global.DB.db.bodyMetrics.toArray(),
       global.DB.db.bodyLogs.orderBy('date').toArray()
     ]);
     const exMap = Object.fromEntries(exercises.map((e) => [e.id, e]));
@@ -1441,13 +1718,13 @@
       if (selInfo?.sets.length) {
         const grouped = {};
         for (const s of selInfo.sets) (grouped[s.exerciseId] ||= []).push(s);
-        previewHTML = (daySess.length ? daySess.map((ds) => `<div class="badge badge-success" style="margin-bottom:8px;">✓ ${esc(ds.name)} · ${fmtClockTime(ds.startedAt)}–${fmtClockTime(ds.endedAt)} (${Math.round((ds.durationSec || 0) / 60)}m)</div>`).join(' ') : '') +
-          Object.entries(grouped).map(([exId, list]) => `<div style="padding:7px 0;border-bottom:1px solid var(--border-subtle);"><strong class="text-sm">${esc(exMap[exId]?.name || exId)}</strong><div class="text-xs mono muted">${list.map((s) => formatSetBrief(s, bandMap)).join(' · ')}</div></div>`).join('');
+        previewHTML = (daySess.length ? daySess.map((ds) => `<div class="badge ${ds.kind === 'activity' ? 'badge-amber' : 'badge-success'}" style="margin-bottom:8px;">${ds.kind === 'activity' ? '⚡' : '✓'} ${esc(ds.name)} ${ds.durationSec ? `(${Math.round(ds.durationSec / 60)}m)` : ''}</div>`).join(' ') : '') +
+          Object.entries(grouped).map(([exId, list]) => `<div style="padding:7px 0;border-bottom:1px solid var(--border-subtle);"><strong class="text-sm">${esc(exMap[exId]?.name || exId)}</strong><div class="text-xs mono muted">${list.map((s) => formatSetBrief(s, bandMap, exMap[exId])).join(' · ')}</div></div>`).join('');
       }
 
       vp.innerHTML = `
         <div class="cal-summary-strip">
-          <div class="cal-stat-box"><div class="cal-stat-val mono">${monthDays.size}</div><div class="text-xs muted">Workouts</div></div>
+          <div class="cal-stat-box"><div class="cal-stat-val mono">${monthDays.size}</div><div class="text-xs muted">Active Days</div></div>
           <div class="cal-stat-box"><div class="cal-stat-val mono">${monthSets}</div><div class="text-xs muted">Total Sets</div></div>
           <div class="cal-stat-box"><div class="cal-stat-val mono">${Math.round(monthVol)} kg</div><div class="text-xs muted">Volume</div></div>
         </div>
@@ -1515,15 +1792,7 @@
         </div>
         <div class="card">
           <div class="card-header"><h4 class="card-title">Exercise Goals</h4><button class="btn btn-sm btn-primary" data-action="open-goal-editor" data-ex-id="${AppState.prExerciseId}">+ Goal</button></div>
-          ${exGoals.length ? exGoals.map((g) => `
-            <div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid var(--border-subtle);">
-              <div><strong>${esc(g.metricType)}: ${g.targetValue}</strong><div class="text-xs muted">${g.startDate || 'Any'} → ${g.endDate || 'Open'}</div></div>
-              <div style="display:flex;gap:4px;">
-                <button class="icon-btn sm" data-action="open-goal-editor" data-ex-id="${AppState.prExerciseId}" data-goal-id="${g.id}"><i data-lucide="pencil"></i></button>
-                <button class="icon-btn sm danger" data-action="delete-goal" data-goal-id="${g.id}"><i data-lucide="trash-2"></i></button>
-              </div>
-            </div>
-          `).join('') : '<p class="text-xs muted">No goals set.</p>'}
+          ${exGoals.length ? exGoals.map((g) => `<div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid var(--border-subtle);"><div><strong>${esc(g.metricType)}: ${g.targetValue}</strong><div class="text-xs muted">${g.startDate || 'Any'} → ${g.endDate || 'Open'}</div></div><div style="display:flex;gap:4px;"><button class="icon-btn sm" data-action="open-goal-editor" data-ex-id="${AppState.prExerciseId}" data-goal-id="${g.id}"><i data-lucide="pencil"></i></button><button class="icon-btn sm danger" data-action="delete-goal" data-goal-id="${g.id}"><i data-lucide="trash-2"></i></button></div></div>`).join('') : '<p class="text-xs muted">No goals set.</p>'}
         </div>
       `;
     } else if (sub === 'breakdown-view') {
@@ -1532,27 +1801,17 @@
       const total = Object.values(catCounts).reduce((a, b) => a + b, 0) || 1;
       vp.innerHTML = `<div class="card"><h3 class="card-title" style="margin-bottom:12px;">Working Sets Breakdown by Category</h3>${categories.map((c) => { const cnt = catCounts[c.id] || 0; const pct = Math.round((cnt / total) * 100); return `<div style="margin-bottom:10px;"><div style="display:flex;justify-content:space-between;font-size:13px;margin-bottom:4px;"><span>${esc(c.name)}</span><span class="mono">${cnt} sets (${pct}%)</span></div><div style="height:8px;background:var(--bg-input);border-radius:99px;overflow:hidden;"><div style="height:100%;width:${pct}%;background:${c.color};"></div></div></div>`; }).join('')}</div>`;
     } else if (sub === 'symmetry-view') {
-      // L/R Balance across split_lr exercises + L/R Body Measurements
       const splitEx = exercises.filter((e) => e.unilateralMode === 'split_lr');
       const splitRows = splitEx.map((ex) => {
         const exS = sets.filter((s) => s.exerciseId === ex.id && s.setType !== 'W');
-        const lCnt = exS.filter((s) => s.side === 'L').length;
-        const rCnt = exS.filter((s) => s.side === 'R').length;
+        const lCnt = exS.filter((s) => s.side === 'L').length, rCnt = exS.filter((s) => s.side === 'R').length;
         const tot = lCnt + rCnt;
         if (!tot) return '';
-        const lPct = Math.round((lCnt / tot) * 100);
-        const rPct = 100 - lPct;
+        const lPct = Math.round((lCnt / tot) * 100), rPct = 100 - lPct;
         const sym = Math.round((Math.min(lCnt, rCnt) / Math.max(lCnt, rCnt)) * 100);
-        return `
-          <div style="margin-bottom:12px;">
-            <div style="display:flex;justify-content:space-between;font-size:13px;"><strong>${esc(ex.name)}</strong><span class="badge badge-teal mono">${sym}% sym</span></div>
-            <div class="sym-bar-track"><div class="sym-bar-left" style="width:${lPct}%"></div><div class="sym-bar-right" style="width:${rPct}%"></div></div>
-            <div style="display:flex;justify-content:space-between;" class="text-xs mono muted"><span>Left: ${lCnt} sets (${lPct}%)</span><span>Right: ${rCnt} sets (${rPct}%)</span></div>
-          </div>
-        `;
+        return `<div style="margin-bottom:12px;"><div style="display:flex;justify-content:space-between;font-size:13px;"><strong>${esc(ex.name)}</strong><span class="badge badge-teal mono">${sym}% sym</span></div><div class="sym-bar-track"><div class="sym-bar-left" style="width:${lPct}%"></div><div class="sym-bar-right" style="width:${rPct}%"></div></div><div style="display:flex;justify-content:space-between;" class="text-xs mono muted"><span>Left: ${lCnt} (${lPct}%)</span><span>Right: ${rCnt} (${rPct}%)</span></div></div>`;
       }).filter(Boolean).join('');
 
-      // Paired Body Measurements (auto-detect Right X / Left X)
       const pairs = [['Biceps', 'bm_biceps_l', 'bm_biceps_r'], ['Thigh', 'bm_thigh_l', 'bm_thigh_r'], ['Calf', 'bm_calf_l', 'bm_calf_r']];
       const latestVal = (mId) => { const arr = bodyLogs.filter((l) => l.metricId === mId); return arr.length ? arr[arr.length - 1].value : null; };
       const bodyPairHTML = pairs.map(([lbl, lId, rId]) => {
@@ -1562,29 +1821,17 @@
         return `<div style="display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--border-subtle);"><strong>${lbl}</strong><span class="mono text-sm">L: ${lv ?? '—'} · R: ${rv ?? '—'} ${diff !== null ? `<span class="badge">${diff > 0 ? '+' : ''}${diff} cm</span>` : ''}</span></div>`;
       }).filter(Boolean).join('');
 
-      vp.innerHTML = `
-        <div class="card">
-          <h3 class="card-title" style="margin-bottom:10px;">Unilateral L/R Volume Symmetry</h3>
-          ${splitRows || '<p class="text-xs muted">Log L/R split exercises (like External Rotation, Calf Hold, or Adductor Shift) to compare Left vs. Right balance.</p>'}
-        </div>
-        <div class="card">
-          <h3 class="card-title" style="margin-bottom:10px;">Left vs. Right Body Measurements</h3>
-          ${bodyPairHTML || '<p class="text-xs muted">Log Left & Right Biceps, Thigh, or Calf in the Body tab to compare cm symmetry.</p>'}
-        </div>
-      `;
+      vp.innerHTML = `<div class="card"><h3 class="card-title" style="margin-bottom:10px;">Unilateral L/R Volume Symmetry</h3>${splitRows || '<p class="text-xs muted">Log L/R split exercises to compare balance.</p>'}</div><div class="card"><h3 class="card-title" style="margin-bottom:10px;">Left vs. Right Measurements</h3>${bodyPairHTML || '<p class="text-xs muted">Log Left & Right Biceps, Thigh, or Calf in Body tab.</p>'}</div>`;
     }
     refreshIcons();
   }
 
   // ==========================================================================
-  // VIEW 5: BODY TRACKER (With Full Entry History Table: Edit & Delete + Upsert)
+  // VIEW 5: BODY TRACKER
   // ==========================================================================
   async function renderBodyView() {
     const vp = document.getElementById('body-viewport');
-    const [metrics, logs] = await Promise.all([
-      global.DB.db.bodyMetrics.orderBy('sortOrder').toArray(),
-      global.DB.db.bodyLogs.orderBy('date').toArray()
-    ]);
+    const [metrics, logs] = await Promise.all([global.DB.db.bodyMetrics.orderBy('sortOrder').toArray(), global.DB.db.bodyLogs.orderBy('date').toArray()]);
     if (!AppState.bodySelectedMetricId && metrics.length) AppState.bodySelectedMetricId = metrics[0].id;
     const selMetric = metrics.find((m) => m.id === AppState.bodySelectedMetricId) || metrics[0];
     const selLogs = selMetric ? logs.filter((l) => l.metricId === selMetric.id) : [];
@@ -1592,12 +1839,8 @@
     vp.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px;">
         <h3 style="margin:0;">Body & Athletic Measurements</h3>
-        <div style="display:flex;gap:6px;">
-          <button class="btn btn-sm btn-secondary" data-action="reset-practical-body">Practical Defaults</button>
-          <button class="btn btn-sm btn-primary" data-action="open-body-metric-editor"><i data-lucide="plus"></i> New Metric</button>
-        </div>
+        <button class="btn btn-sm btn-primary" data-action="open-body-metric-editor"><i data-lucide="plus"></i> New Metric</button>
       </div>
-
       <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:10px;margin-bottom:14px;">
         ${metrics.map((m) => {
           const mLogs = logs.filter((l) => l.metricId === m.id);
@@ -1610,8 +1853,8 @@
               <div style="display:flex;justify-content:space-between;align-items:start;">
                 <div><span class="badge">${esc(m.group)}</span><div style="font-weight:700;margin-top:4px;">${esc(m.name)}</div></div>
                 <div style="display:flex;gap:2px;">
-                  <button class="icon-btn xs" data-action="open-body-log-modal" data-bm-id="${m.id}" title="Log Entry"><i data-lucide="plus"></i></button>
-                  <button class="icon-btn xs" data-action="open-body-metric-editor" data-bm-id="${m.id}" title="Edit Metric"><i data-lucide="pencil"></i></button>
+                  <button class="icon-btn xs" data-action="open-body-log-modal" data-bm-id="${m.id}"><i data-lucide="plus"></i></button>
+                  <button class="icon-btn xs" data-action="open-body-metric-editor" data-bm-id="${m.id}"><i data-lucide="pencil"></i></button>
                 </div>
               </div>
               <div style="margin-top:8px;display:flex;align-items:baseline;justify-content:space-between;">
@@ -1623,38 +1866,21 @@
           `;
         }).join('')}
       </div>
-
       ${selMetric ? `
         <div class="card">
-          <div class="card-header">
-            <strong>${esc(selMetric.name)} Trend (${esc(selMetric.unit)})</strong>
-            <button class="btn btn-sm btn-primary" data-action="open-body-log-modal" data-bm-id="${selMetric.id}">+ Log Value</button>
-          </div>
-          <div style="height:230px;position:relative;margin-bottom:14px;">
-            ${selLogs.length ? `<canvas id="body-chart-canvas"></canvas>` : `<div class="empty-state"><p>Log your first measurement to plot trend.</p></div>`}
-          </div>
-          <h4 class="form-label">RECORDED ENTRIES (EDIT OR DELETE ANY ENTRY)</h4>
-          ${selLogs.length ? [...selLogs].reverse().map((l) => `
-            <div style="display:flex;justify-content:space-between;align-items:center;padding:7px 0;border-bottom:1px solid var(--border-subtle);">
-              <span class="mono text-sm"><strong>${l.value} ${esc(selMetric.unit)}</strong> <span class="text-xs muted">· ${l.date}</span></span>
-              <div style="display:flex;gap:4px;">
-                <button class="icon-btn xs" data-action="open-body-log-modal" data-bm-id="${selMetric.id}" data-bl-id="${l.id}" title="Edit"><i data-lucide="pencil"></i></button>
-                <button class="icon-btn xs danger" data-action="delete-body-log" data-bl-id="${l.id}" title="Delete"><i data-lucide="trash-2"></i></button>
-              </div>
-            </div>
-          `).join('') : '<p class="text-xs muted">No entries recorded yet.</p>'}
+          <div class="card-header"><strong>${esc(selMetric.name)} Trend (${esc(selMetric.unit)})</strong><button class="btn btn-sm btn-primary" data-action="open-body-log-modal" data-bm-id="${selMetric.id}">+ Log Value</button></div>
+          <div style="height:230px;position:relative;margin-bottom:14px;">${selLogs.length ? `<canvas id="body-chart-canvas"></canvas>` : `<div class="empty-state"><p>Log your first measurement.</p></div>`}</div>
+          <h4 class="form-label">RECORDED ENTRIES</h4>
+          ${selLogs.length ? [...selLogs].reverse().map((l) => `<div style="display:flex;justify-content:space-between;align-items:center;padding:7px 0;border-bottom:1px solid var(--border-subtle);"><span class="mono text-sm"><strong>${l.value} ${esc(selMetric.unit)}</strong> <span class="text-xs muted">· ${l.date}</span></span><div style="display:flex;gap:4px;"><button class="icon-btn xs" data-action="open-body-log-modal" data-bm-id="${selMetric.id}" data-bl-id="${l.id}"><i data-lucide="pencil"></i></button><button class="icon-btn xs danger" data-action="delete-body-log" data-bl-id="${l.id}"><i data-lucide="trash-2"></i></button></div></div>`).join('') : '<p class="text-xs muted">No entries yet.</p>'}
         </div>
       ` : ''}
     `;
-
-    if (selMetric && selLogs.length) {
-      global.AnalyticsEngine.renderChart('body-chart-canvas', { labels: selLogs.map((l) => l.date), values: selLogs.map((l) => l.value), unit: selMetric.unit, chartType: 'line' }, selMetric.name, selMetric.goalValue);
-    }
+    if (selMetric && selLogs.length) global.AnalyticsEngine.renderChart('body-chart-canvas', { labels: selLogs.map((l) => l.date), values: selLogs.map((l) => l.value), unit: selMetric.unit, chartType: 'line' }, selMetric.name, selMetric.goalValue);
     refreshIcons();
   }
 
   // ==========================================================================
-  // VIEW 6: AI HUB (DATA EXTRACTION MATRIX + APP_PATCH v3 + SNAPSHOT MANAGER)
+  // VIEW 6: AI HUB (With Standalone "Copy AI System Manual" Button!)
   // ==========================================================================
   async function renderAIView() {
     const vp = document.getElementById('ai-viewport');
@@ -1663,8 +1889,18 @@
     if (!AppState.extractFrom) AppState.extractFrom = shiftDate(AppState.extractTo, -30);
 
     vp.innerHTML = `
+      <div class="card" style="background:linear-gradient(135deg, rgba(20,184,166,0.14), rgba(30,41,59,0.95));border-color:rgba(20,184,166,0.35);">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+          <div style="flex:1;min-width:200px;">
+            <strong style="font-size:14.5px;display:flex;align-items:center;gap:6px;"><i data-lucide="book-open" style="width:16px;height:16px;color:var(--accent);"></i>Universal AI System Manual</strong>
+            <div class="text-xs muted" style="margin-top:2px;">Paste this into ANY brand-new Gemini, Claude, or ChatGPT chat so it instantly knows all commands & your live database IDs—zero code knowledge needed.</div>
+          </div>
+          <button class="btn btn-sm btn-primary" data-action="ai-copy-manual"><i data-lucide="copy"></i> Copy AI System Manual</button>
+        </div>
+      </div>
+
       <div class="card">
-        <h3 class="card-title" style="margin-bottom:8px;"><i data-lucide="table-2"></i> Data Extraction Matrix (For AI Analysis)</h3>
+        <h3 class="card-title" style="margin-bottom:8px;"><i data-lucide="table-2"></i> Data Extraction Matrix</h3>
         <div class="form-grid-2" style="margin-bottom:8px;">
           <div class="form-group" style="margin:0;"><label class="form-label">From Date</label><input type="date" id="ext-from" class="input mono" value="${AppState.extractFrom}" /></div>
           <div class="form-group" style="margin:0;"><label class="form-label">To Date</label><input type="date" id="ext-to" class="input mono" value="${AppState.extractTo}" /></div>
@@ -1676,17 +1912,12 @@
           <button class="btn btn-sm btn-primary" data-action="run-data-extract">Generate Table</button>
           <button class="btn btn-sm btn-secondary" data-action="ai-export-builder">Copy Full DB Prompt</button>
         </div>
-        <div id="ext-output-slot">
-          ${AppState.lastExtract ? renderExtractOutputHTML(AppState.lastExtract) : '<p class="text-xs muted">Select a date range and tap Generate Table to preview, copy as Markdown/AI JSON, or download CSV.</p>'}
-        </div>
+        <div id="ext-output-slot">${AppState.lastExtract ? renderExtractOutputHTML(AppState.lastExtract) : '<p class="text-xs muted">Select a range and tap Generate Table.</p>'}</div>
       </div>
 
       <div class="card">
-        <div class="card-header">
-          <h3 class="card-title"><i data-lucide="terminal"></i> Inbound: AI Command Console (APP_PATCH v3)</h3>
-          <button class="btn btn-sm btn-ghost" data-action="ai-load-sample">Load Sample Test</button>
-        </div>
-        <textarea id="ai-patch-input" class="textarea mono text-xs" style="min-height:140px;" placeholder='Paste {"schema": "kineticos-patch-v3", "ops": [...]} here...'></textarea>
+        <div class="card-header"><h3 class="card-title"><i data-lucide="terminal"></i> Inbound: AI Command Console</h3><button class="btn btn-sm btn-ghost" data-action="ai-load-sample">Load Sample</button></div>
+        <textarea id="ai-patch-input" class="textarea mono text-xs" style="min-height:130px;" placeholder='Paste {"schema": "kineticos-patch-v3", "ops": [...]} here...'></textarea>
         <div style="display:flex;gap:8px;margin-top:10px;">
           <button class="btn btn-secondary" data-action="ai-preview-patch">Validate & Preview Diff</button>
           <button class="btn btn-primary hidden" id="btn-ai-apply-patch" data-action="ai-apply-patch">Apply Patch</button>
@@ -1695,24 +1926,8 @@
       </div>
 
       <div class="card">
-        <div class="card-header">
-          <h3 class="card-title"><i data-lucide="history"></i> Safety Snapshots (${snaps.length})</h3>
-          ${snaps.length ? `<button class="btn btn-sm btn-danger" data-action="clear-all-snapshots">Clear All</button>` : ''}
-        </div>
-        ${snaps.length ? snaps.map((s) => `
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid var(--border-subtle);">
-            <div style="min-width:0;flex:1;">
-              <strong class="text-sm">${esc(s.label)}</strong>
-              <div class="text-xs muted mono">${new Date(s.createdAt).toLocaleString()}</div>
-            </div>
-            <div style="display:flex;gap:4px;flex-shrink:0;">
-              <button class="btn btn-sm btn-secondary" data-action="restore-snapshot" data-snap-id="${s.id}">Restore</button>
-              <button class="icon-btn xs" data-action="download-snapshot" data-snap-id="${s.id}" title="Download JSON"><i data-lucide="download"></i></button>
-              <button class="icon-btn xs" data-action="rename-snapshot" data-snap-id="${s.id}" title="Rename"><i data-lucide="pencil"></i></button>
-              <button class="icon-btn xs danger" data-action="delete-snapshot" data-snap-id="${s.id}" title="Delete"><i data-lucide="trash-2"></i></button>
-            </div>
-          </div>
-        `).join('') : '<p class="text-xs muted">Safety snapshots auto-save before every AI patch or JSON import.</p>'}
+        <div class="card-header"><h3 class="card-title"><i data-lucide="history"></i> Safety Snapshots (${snaps.length})</h3>${snaps.length ? `<button class="btn btn-sm btn-danger" data-action="clear-all-snapshots">Clear All</button>` : ''}</div>
+        ${snaps.length ? snaps.map((s) => `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid var(--border-subtle);"><div style="min-width:0;flex:1;"><strong class="text-sm">${esc(s.label)}</strong><div class="text-xs muted mono">${new Date(s.createdAt).toLocaleString()}</div></div><div style="display:flex;gap:4px;"><button class="btn btn-sm btn-secondary" data-action="restore-snapshot" data-snap-id="${s.id}">Restore</button><button class="icon-btn xs" data-action="download-snapshot" data-snap-id="${s.id}"><i data-lucide="download"></i></button><button class="icon-btn xs" data-action="rename-snapshot" data-snap-id="${s.id}"><i data-lucide="pencil"></i></button><button class="icon-btn xs danger" data-action="delete-snapshot" data-snap-id="${s.id}"><i data-lucide="trash-2"></i></button></div></div>`).join('') : '<p class="text-xs muted">Auto-saved before AI patches or imports.</p>'}
       </div>
     `;
     refreshIcons();
@@ -1728,16 +1943,14 @@
       <div class="extract-table-wrap">
         <table class="extract-table mono">
           <thead><tr><th>Date</th><th>Time</th><th>Dur</th><th>Exercise</th><th>Sets</th><th>Detail</th><th>Top</th><th>RIR</th></tr></thead>
-          <tbody>
-            ${ext.tableRows.length ? ext.tableRows.map((r) => `<tr><td>${r.date}</td><td>${esc(r.sessionTime)}</td><td>${r.duration}</td><td>${esc(r.exercise)}</td><td>${r.setsCount}</td><td>${esc(r.setsDetail)}</td><td>${r.topLoad}</td><td>${r.avgRir}</td></tr>`).join('') : '<tr><td colspan="8" class="muted">No sets in this date range.</td></tr>'}
-          </tbody>
+          <tbody>${ext.tableRows.length ? ext.tableRows.map((r) => `<tr><td>${r.date}</td><td>${esc(r.sessionTime)}</td><td>${r.duration}</td><td>${esc(r.exercise)}</td><td>${r.setsCount}</td><td>${esc(r.setsDetail)}</td><td>${r.topLoad}</td><td>${r.avgRir}</td></tr>`).join('') : '<tr><td colspan="8" class="muted">No sets in range.</td></tr>'}</tbody>
         </table>
       </div>
     `;
   }
 
   // ==========================================================================
-  // VIEW 7: SETTINGS (Sync, Import/Export, UI Customizer, Bands, Tags, Barbell & Plates)
+  // VIEW 7: SETTINGS (With Toggleable Progress Sub-Tabs & Phases Sub-Tab)
   // ==========================================================================
   async function renderSettingsView() {
     const vp = document.getElementById('settings-viewport');
@@ -1747,6 +1960,7 @@
       global.DB.db.qualityTags.orderBy('sortOrder').toArray()
     ]);
     const syncCfg = global.SyncEngine.getConfig();
+    const pTabs = cfg.progressSubtabs || {};
 
     vp.innerHTML = `
       <div class="card">
@@ -1760,9 +1974,7 @@
           <button class="btn btn-sm btn-primary" data-action="save-sync-config">Save & Test Sync</button>
           <button class="btn btn-sm btn-secondary" data-action="force-pull-sync">Force Pull Remote</button>
         </div>
-        <div class="text-xs mono" style="padding:8px 10px;border-radius:8px;background:var(--bg-input);color:${syncCfg.lastError ? 'var(--danger)' : 'var(--text-secondary)'};">
-          ${syncCfg.lastError ? `Error: ${esc(syncCfg.lastError)}` : (syncCfg.lastSyncedAt ? `Synced: ${new Date(syncCfg.lastSyncedAt).toLocaleString()} · Gist: ${esc(syncCfg.gistId || 'None')}` : 'Not synced yet.')}
-        </div>
+        <div class="text-xs mono" style="padding:8px 10px;border-radius:8px;background:var(--bg-input);color:${syncCfg.lastError ? 'var(--danger)' : 'var(--text-secondary)'};">${syncCfg.lastError ? `Error: ${esc(syncCfg.lastError)}` : (syncCfg.lastSyncedAt ? `Synced: ${new Date(syncCfg.lastSyncedAt).toLocaleString()} · Gist: ${esc(syncCfg.gistId || 'None')}` : 'Not synced yet.')}</div>
       </div>
 
       <div class="card">
@@ -1782,7 +1994,8 @@
           <div class="form-group"><label class="form-label">Density</label><select id="ui-density" class="select"><option value="comfortable" ${cfg.density === 'comfortable' ? 'selected' : ''}>Comfortable</option><option value="compact" ${cfg.density === 'compact' ? 'selected' : ''}>Compact</option></select></div>
           <div class="form-group"><label class="form-label">Daily 8-Min Anchor</label><select id="ui-anchor-mode" class="select"><option value="card" ${cfg.anchorMode === 'card' ? 'selected' : ''}>Pinned Card</option><option value="log" ${cfg.anchorMode === 'log' ? 'selected' : ''}>Full Log Mode</option><option value="off" ${cfg.anchorMode === 'off' ? 'selected' : ''}>Hidden</option></select></div>
         </div>
-        <div class="form-group"><label class="form-label">Widgets & Timers</label><div style="display:flex;flex-wrap:wrap;gap:6px;">${[['showPhaseWidget', 'Phase Banner'], ['showMatchBanner', 'Match Banner'], ['showSetCheckboxes', 'Set Checkboxes'], ['autoStartRestTimer', 'Auto Rest on ✓'], ['prPrecedence', 'PR Precedence']].map(([k, lbl]) => `<label class="chip ${cfg[k] ? 'active' : ''}"><input type="checkbox" data-ui-bool="${k}" ${cfg[k] ? 'checked' : ''} style="display:none;" onchange="this.parentElement.classList.toggle('active', this.checked)" />${lbl}</label>`).join('')}</div></div>
+        <div class="form-group"><label class="form-label">Widgets & Timers</label><div style="display:flex;flex-wrap:wrap;gap:6px;">${[['showPhaseWidget', 'Phase Banner'], ['showMatchBanner', 'Match Banner'], ['showPhasesSubtab', 'Phases & Match Subtab'], ['showSetCheckboxes', 'Set Checkboxes'], ['autoStartRestTimer', 'Auto Rest on ✓'], ['prPrecedence', 'PR Precedence']].map(([k, lbl]) => `<label class="chip ${cfg[k] !== false ? 'active' : ''}"><input type="checkbox" data-ui-bool="${k}" ${cfg[k] !== false ? 'checked' : ''} style="display:none;" onchange="this.parentElement.classList.toggle('active', this.checked)" />${lbl}</label>`).join('')}</div></div>
+        <div class="form-group"><label class="form-label">Visible Progress Sub-Tabs (Hide L/R Symmetry or any tab anytime)</label><div style="display:flex;flex-wrap:wrap;gap:6px;">${[['calendar-view', 'Calendar'], ['graphs-view', 'Exercise Graphs'], ['prs-view', 'PRs & Goals'], ['breakdown-view', 'Volume Breakdown'], ['symmetry-view', 'L/R Symmetry']].map(([k, lbl]) => `<label class="chip ${pTabs[k] !== false ? 'active' : ''}"><input type="checkbox" data-psub-vis="${k}" ${pTabs[k] !== false ? 'checked' : ''} style="display:none;" onchange="this.parentElement.classList.toggle('active', this.checked)" />${lbl}</label>`).join('')}</div></div>
         <div class="form-group"><label class="form-label">Navigation Tabs</label>${(cfg.navTabs || []).map((t, idx) => `<div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;"><input type="checkbox" data-tab-vis="${idx}" ${t.visible !== false ? 'checked' : ''} ${t.id === 'settings' ? 'disabled' : ''} /><input type="text" class="input" data-tab-lbl="${idx}" value="${esc(t.label)}" style="padding:6px 9px;" /><span class="badge mono">${t.id}</span></div>`).join('')}</div>
         <button class="btn btn-primary" data-action="save-ui-customizer">Apply UI Changes</button>
       </div>
@@ -1793,23 +2006,13 @@
       </div>
 
       <div class="card">
-        <div class="card-header"><h3 class="card-title">Resistance Bands (Tap to Edit)</h3><button class="btn btn-sm btn-secondary" data-action="open-band-editor">+ Add Band</button></div>
-        ${bands.map((b) => `
-          <div style="display:flex;justify-content:space-between;align-items:center;padding:7px 0;border-bottom:1px solid var(--border-subtle);">
-            <span style="display:flex;align-items:center;gap:8px;cursor:pointer;" data-action="open-band-editor" data-band-id="${b.id}"><span class="cat-dot" style="background:${b.color}"></span><strong>${esc(b.name)}</strong> <span class="mono text-xs muted">(~${b.kgEstimate} kg)</span></span>
-            <div style="display:flex;gap:4px;">
-              <button class="icon-btn xs" data-action="open-band-editor" data-band-id="${b.id}"><i data-lucide="pencil"></i></button>
-              <button class="icon-btn xs danger" data-action="delete-band" data-band-id="${b.id}"><i data-lucide="trash-2"></i></button>
-            </div>
-          </div>
-        `).join('')}
+        <div class="card-header"><h3 class="card-title">Resistance Bands</h3><button class="btn btn-sm btn-secondary" data-action="open-band-editor">+ Add Band</button></div>
+        ${bands.map((b) => `<div style="display:flex;justify-content:space-between;align-items:center;padding:7px 0;border-bottom:1px solid var(--border-subtle);"><span style="display:flex;align-items:center;gap:8px;cursor:pointer;" data-action="open-band-editor" data-band-id="${b.id}"><span class="cat-dot" style="background:${b.color}"></span><strong>${esc(b.name)}</strong> <span class="mono text-xs muted">(~${b.kgEstimate} kg)</span></span><div style="display:flex;gap:4px;"><button class="icon-btn xs" data-action="open-band-editor" data-band-id="${b.id}"><i data-lucide="pencil"></i></button><button class="icon-btn xs danger" data-action="delete-band" data-band-id="${b.id}"><i data-lucide="trash-2"></i></button></div></div>`).join('')}
       </div>
 
       <div class="card">
-        <div class="card-header"><h3 class="card-title">Movement Quality Tags (Tap to Edit)</h3><button class="btn btn-sm btn-secondary" data-action="open-qtag-editor">+ Add Tag</button></div>
-        <div style="display:flex;flex-wrap:wrap;gap:6px;">
-          ${qTags.map((qt) => `<span class="chip active"><span style="cursor:pointer;" data-action="open-qtag-editor" data-qt-id="${qt.id}">${esc(qt.label)}</span><button class="icon-btn xs" style="width:18px;height:18px;" data-action="delete-qtag" data-qt-id="${qt.id}">×</button></span>`).join('')}
-        </div>
+        <div class="card-header"><h3 class="card-title">Movement Quality Tags</h3><button class="btn btn-sm btn-secondary" data-action="open-qtag-editor">+ Add Tag</button></div>
+        <div style="display:flex;flex-wrap:wrap;gap:6px;">${qTags.map((qt) => `<span class="chip active"><span style="cursor:pointer;" data-action="open-qtag-editor" data-qt-id="${qt.id}">${esc(qt.label)}</span><button class="icon-btn xs" style="width:18px;height:18px;" data-action="delete-qtag" data-qt-id="${qt.id}">×</button></span>`).join('')}</div>
       </div>
     `;
     refreshIcons();
@@ -1862,12 +2065,44 @@
       case 'close-quick-nav': document.getElementById('quick-nav-backdrop').classList.add('hidden'); document.getElementById('quick-nav-drawer').classList.add('hidden'); break;
       case 'scroll-to-ex': handleAction('close-quick-nav', el, e); document.getElementById(`ex-card-${el.getAttribute('data-ex-id')}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' }); break;
 
-      // Live Focus Workout Actions
+      // Direct Hide Log Widgets (with Undo!)
+      case 'hide-log-widget': {
+        e.stopPropagation();
+        const w = el.getAttribute('data-widget');
+        const map = {
+          phase: { patch: { showPhaseWidget: false }, undo: { showPhaseWidget: true }, lbl: 'Phase banner hidden' },
+          anchor: { patch: { anchorMode: 'off' }, undo: { anchorMode: 'card' }, lbl: 'Daily Anchor hidden' },
+          match: { patch: { showMatchBanner: false }, undo: { showMatchBanner: true }, lbl: 'Match banner hidden' }
+        }[w];
+        if (map) {
+          applyUIConfig(await global.DB.saveUIConfig(map.patch));
+          await renderDailyLog();
+          toast(map.lbl, 5500, async () => {
+            applyUIConfig(await global.DB.saveUIConfig(map.undo));
+            await renderDailyLog();
+          });
+        }
+        break;
+      }
+
+      // Quick Athletic Activity
+      case 'open-quick-activity': await openQuickActivityModal(); break;
+      case 'save-quick-activity': await saveQuickActivityFromModal(); break;
+
+      // Locked Collapsible Session Card Controls
+      case 'toggle-session-expand': {
+        if (e.target.closest('button')) return;
+        const id = el.getAttribute('data-sess-id');
+        AppState.expandedSessions[id] = !AppState.expandedSessions[id];
+        await renderDailyLog();
+        break;
+      }
       case 'start-freestyle-workout': await startActiveWorkout('Freestyle Workout'); break;
-      case 'minimize-live-workout': AppState.activeWorkout.minimized = true; await renderDailyLog(); break;
-      case 'maximize-live-workout': AppState.activeWorkout.minimized = false; AppState.currentDate = AppState.activeWorkout.date; await switchView('log'); break;
+      case 'minimize-live-workout': AppState.activeWorkout.minimized = true; persistActiveWorkout(); await renderDailyLog(); break;
+      case 'maximize-live-workout': AppState.activeWorkout.minimized = false; AppState.currentDate = AppState.activeWorkout.date; persistActiveWorkout(); await switchView('log'); break;
       case 'toggle-active-workout-pause':
         AppState.activeWorkout.paused = !AppState.activeWorkout.paused;
+        persistActiveWorkout();
         if (AppState.activeWorkout.paused) global.TimerEngine.pauseWorkoutClock();
         else global.TimerEngine.startWorkoutClock();
         await renderDailyLog();
@@ -1875,28 +2110,41 @@
       case 'open-finish-workout-modal': await openFinishWorkoutModal(); break;
       case 'confirm-finish-workout': await confirmFinishWorkout(); break;
       case 'discard-active-workout':
-        if (!confirm('Exit live session without saving a session summary? (Logged sets stay saved)')) return;
+        if (!confirm('Exit live session without locking a session card? (Logged sets stay saved)')) return;
         global.TimerEngine.resetWorkoutClock();
         AppState.activeWorkout.running = false;
         AppState.activeWorkout.minimized = false;
+        persistActiveWorkout();
         await renderDailyLog();
         break;
       case 'reopen-session': {
+        e.stopPropagation();
         const sess = await global.DB.db.sessions.get(el.getAttribute('data-sess-id'));
         if (sess) await startActiveWorkout(sess.name, sess);
         break;
       }
       case 'delete-session': {
+        e.stopPropagation();
         const id = el.getAttribute('data-sess-id');
-        const backup = await global.DB.db.sessions.get(id);
+        const backupSess = await global.DB.db.sessions.get(id);
+        const linkedSets = (await global.DB.db.sets.where('date').equals(AppState.currentDate).toArray()).filter((s) => s.sessionId === id);
         await global.DB.db.sessions.delete(id);
+        if (linkedSets.length) await global.DB.db.sets.bulkDelete(linkedSets.map((s) => s.id));
         await global.DB.touchModified();
         await renderDailyLog();
-        if (backup) toast('Session removed', 5500, async () => { await global.DB.db.sessions.put(backup); await global.DB.touchModified(); await renderDailyLog(); });
+        if (backupSess) {
+          toast('Session deleted', 6000, async () => {
+            await global.DB.db.sessions.put(backupSess);
+            if (linkedSets.length) await global.DB.db.sets.bulkPut(linkedSets);
+            await global.DB.touchModified();
+            await renderDailyLog();
+          });
+        }
         break;
       }
       case 'save-day-as-routine': {
-        const name = prompt('Name for this new Routine Day (e.g. Custom Upper):', `Workout ${AppState.currentDate}`);
+        e.stopPropagation();
+        const name = prompt('Name for this Routine Day:', `Workout ${AppState.currentDate}`);
         if (!name) return;
         const [w, daySets, progs] = await Promise.all([
           getOrCreateWorkoutMeta(AppState.currentDate),
@@ -1905,11 +2153,10 @@
         ]);
         const exIds = [...new Set([...(w.exerciseOrder || []), ...daySets.map((s) => s.exerciseId)])];
         const items = exIds.map((exId) => ({
-          exerciseId: exId,
-          mode: 'predefined',
-          supersetGroup: w.supersets?.[exId] || null,
+          exerciseId: exId, mode: 'predefined', supersetGroup: w.supersets?.[exId] || null,
           presetSets: daySets.filter((s) => s.exerciseId === exId).map((s) => ({
-            weight: s.weight, reps: s.reps, bandId: s.bandId, holdSec: s.holdSec, breaths: s.breaths, distance: s.distance, timeSec: s.timeSec, rir: s.rir, side: s.side
+            weight: s.weight, reps: s.reps, bandId: s.bandId, holdSec: s.holdSec, durationMin: s.durationMin,
+            breaths: s.breaths, distance: s.distance, timeSec: s.timeSec, rir: s.rir, rpe: s.rpe, customVal: s.customVal, side: s.side
           }))
         }));
         const targetProg = progs[0] || { id: global.DB.uid('prog'), name: 'Saved Workouts', sortOrder: 1, days: [] };
@@ -1920,18 +2167,11 @@
         break;
       }
 
-      // Live Mode Inline Steppers, Ghost Copy & Quick Add Set
+      // Live Mode Inline Steppers
       case 'inline-step': {
-        const sId = el.getAttribute('data-set-id');
-        const field = el.getAttribute('data-field');
-        const delta = Number(el.getAttribute('data-delta')) || 0;
-        const s = await global.DB.db.sets.get(sId);
-        if (s) {
-          s[field] = Math.max(0, Number(((Number(s[field]) || 0) + delta).toFixed(2)));
-          await global.DB.db.sets.put(s);
-          await global.DB.touchModified();
-          await renderDailyLog();
-        }
+        const s = await global.DB.db.sets.get(el.getAttribute('data-set-id'));
+        const field = el.getAttribute('data-field'), delta = Number(el.getAttribute('data-delta')) || 0;
+        if (s) { s[field] = Math.max(0, Number(((Number(s[field]) || 0) + delta).toFixed(2))); await global.DB.db.sets.put(s); await global.DB.touchModified(); await renderDailyLog(); }
         break;
       }
       case 'inline-toggle-side': {
@@ -1942,15 +2182,13 @@
       case 'copy-ghost-set': {
         const s = await global.DB.db.sets.get(el.getAttribute('data-set-id'));
         if (s) {
-          const n = (k) => { const v = el.getAttribute(k); return v === '' || v == null ? s[k] : Number(v); };
           if (el.getAttribute('data-prev-w') !== '') s.weight = Number(el.getAttribute('data-prev-w'));
           if (el.getAttribute('data-prev-r') !== '') s.reps = Number(el.getAttribute('data-prev-r'));
           if (el.getAttribute('data-prev-h') !== '') s.holdSec = Number(el.getAttribute('data-prev-h'));
           if (el.getAttribute('data-prev-d') !== '') s.distance = Number(el.getAttribute('data-prev-d'));
+          if (el.getAttribute('data-prev-c') !== '') s.customVal = Number(el.getAttribute('data-prev-c'));
           if (el.getAttribute('data-prev-b')) s.bandId = el.getAttribute('data-prev-b');
-          await global.DB.db.sets.put(s);
-          await global.DB.touchModified();
-          await renderDailyLog();
+          await global.DB.db.sets.put(s); await global.DB.touchModified(); await renderDailyLog();
         }
         break;
       }
@@ -1960,10 +2198,13 @@
         const sameEx = daySets.filter((x) => x.exerciseId === exId);
         const last = sameEx[sameEx.length - 1] || {};
         await global.DB.db.sets.put({
-          id: global.DB.uid('set'), date: AppState.currentDate, exerciseId: exId, sortOrder: daySets.length + 1,
+          id: global.DB.uid('set'), date: AppState.currentDate,
+          sessionId: AppState.activeWorkout.running ? AppState.activeWorkout.sessionId : null,
+          exerciseId: exId, sortOrder: daySets.length + 1,
           setType: 'N', side: last.side || null, weight: last.weight ?? null, reps: last.reps ?? null,
           bandId: last.bandId || null, distance: last.distance ?? null, timeSec: last.timeSec ?? null,
-          holdSec: last.holdSec ?? null, breaths: last.breaths ?? null, rir: last.rir ?? null,
+          durationMin: last.durationMin ?? null, holdSec: last.holdSec ?? null, breaths: last.breaths ?? null,
+          rir: last.rir ?? null, rpe: last.rpe ?? null, customVal: last.customVal ?? null,
           qualityTags: [], comment: '', completed: false
         });
         await global.DB.touchModified();
@@ -1971,200 +2212,47 @@
         break;
       }
 
-      // 2-Level FitNotes Routines Actions
+      // 2-Level Routines
       case 'select-program': AppState.selectedProgramId = el.getAttribute('data-prog-id'); await renderRoutinesView(); break;
       case 'open-program-editor': {
-        const pId = el.getAttribute('data-prog-id');
-        const prog = pId ? await global.DB.db.routines.get(pId) : null;
-        openModal(prog ? 'Edit Routine' : 'New Routine', `
-          <form id="prog-ed-form" data-prog-id="${prog?.id || ''}">
-            <div class="form-group"><label class="form-label">Routine Name (e.g. Upper/Lower, Clinical Rebuild)</label><input name="name" class="input" value="${esc(prog?.name || '')}" required /></div>
-          </form>
-        `, `${prog ? `<button class="btn btn-danger" style="margin-right:auto;" data-action="delete-program" data-prog-id="${prog.id}">Delete</button>` : ''}<button class="btn btn-primary" data-action="save-program-form">Save</button>`);
+        const pId = el.getAttribute('data-prog-id'), prog = pId ? await global.DB.db.routines.get(pId) : null;
+        openModal(prog ? 'Edit Routine' : 'New Routine', `<form id="prog-ed-form" data-prog-id="${prog?.id || ''}"><div class="form-group"><label class="form-label">Routine Name</label><input name="name" class="input" value="${esc(prog?.name || '')}" required /></div></form>`, `${prog ? `<button class="btn btn-danger" style="margin-right:auto;" data-action="delete-program" data-prog-id="${prog.id}">Delete</button>` : ''}<button class="btn btn-primary" data-action="save-program-form">Save</button>`);
         break;
       }
-      case 'save-program-form': {
-        const form = document.getElementById('prog-ed-form');
-        const name = (new FormData(form).get('name') || '').trim();
-        if (!name) return;
-        const id = form.getAttribute('data-prog-id') || global.DB.uid('prog');
-        const existing = await global.DB.db.routines.get(id);
-        await global.DB.db.routines.put({ id, name, sortOrder: existing ? existing.sortOrder : 99, days: existing ? existing.days : [] });
-        AppState.selectedProgramId = id;
-        await global.DB.touchModified();
-        closeModal();
-        await renderRoutinesView();
-        break;
-      }
-      case 'delete-program':
-        if (!confirm('Delete this entire Routine and all its days?')) return;
-        await global.DB.db.routines.delete(el.getAttribute('data-prog-id'));
-        AppState.selectedProgramId = null;
-        await global.DB.touchModified();
-        closeModal();
-        await renderRoutinesView();
-        break;
-
-      case 'open-day-editor': {
-        const progId = el.getAttribute('data-prog-id');
-        const dayId = el.getAttribute('data-day-id');
-        const prog = await global.DB.db.routines.get(progId);
-        const day = dayId ? prog?.days?.find((d) => d.id === dayId) : null;
-        openModal(day ? 'Edit Workout Day' : 'Add Day to Routine', `
-          <form id="day-ed-form" data-prog-id="${progId}" data-day-id="${dayId || ''}">
-            <div class="form-group"><label class="form-label">Day / Workout Name</label><input name="name" class="input" value="${esc(day?.name || '')}" placeholder="e.g. Monday — Upper Body" required /></div>
-            <div class="form-group"><label class="form-label">Tag / Hint (Optional)</label><input name="dayHint" class="input" value="${esc(day?.dayHint || '')}" placeholder="Mon / Push / Day 1" /></div>
-          </form>
-        `, `${day ? `<button class="btn btn-danger" style="margin-right:auto;" data-action="delete-routine-day" data-prog-id="${progId}" data-day-id="${dayId}">Delete Day</button>` : ''}<button class="btn btn-primary" data-action="save-day-form">Save</button>`);
-        break;
-      }
-      case 'save-day-form': {
-        const form = document.getElementById('day-ed-form');
-        const fd = new FormData(form);
-        const prog = await global.DB.db.routines.get(form.getAttribute('data-prog-id'));
-        const dayId = form.getAttribute('data-day-id');
-        const name = (fd.get('name') || '').trim();
-        if (!prog || !name) return;
-        prog.days = prog.days || [];
-        if (dayId) {
-          prog.days = prog.days.map((d) => d.id === dayId ? { ...d, name, dayHint: (fd.get('dayHint') || '').trim() } : d);
-        } else {
-          prog.days.push({ id: global.DB.uid('day'), name, dayHint: (fd.get('dayHint') || '').trim(), sortOrder: prog.days.length + 1, items: [] });
-        }
-        await global.DB.db.routines.put(prog);
-        await global.DB.touchModified();
-        closeModal();
-        await renderRoutinesView();
-        break;
-      }
-      case 'delete-routine-day': {
-        const prog = await global.DB.db.routines.get(el.getAttribute('data-prog-id'));
-        if (prog) {
-          prog.days = (prog.days || []).filter((d) => d.id !== el.getAttribute('data-day-id'));
-          await global.DB.db.routines.put(prog);
-          await global.DB.touchModified();
-          closeModal();
-          await renderRoutinesView();
-        }
-        break;
-      }
-      case 'move-routine-day': {
-        const prog = await global.DB.db.routines.get(el.getAttribute('data-prog-id'));
-        const idx = Number(el.getAttribute('data-day-idx'));
-        const dir = Number(el.getAttribute('data-dir'));
-        if (prog && prog.days && idx + dir >= 0 && idx + dir < prog.days.length) {
-          const [moved] = prog.days.splice(idx, 1);
-          prog.days.splice(idx + dir, 0, moved);
-          await global.DB.db.routines.put(prog);
-          await global.DB.touchModified();
-          await renderRoutinesView();
-        }
-        break;
-      }
+      case 'save-program-form': { const form = document.getElementById('prog-ed-form'), name = (new FormData(form).get('name') || '').trim(); if (!name) return; const id = form.getAttribute('data-prog-id') || global.DB.uid('prog'), ex = await global.DB.db.routines.get(id); await global.DB.db.routines.put({ id, name, sortOrder: ex ? ex.sortOrder : 99, days: ex ? ex.days : [] }); AppState.selectedProgramId = id; await global.DB.touchModified(); closeModal(); await renderRoutinesView(); break; }
+      case 'delete-program': if (!confirm('Delete entire Routine?')) return; await global.DB.db.routines.delete(el.getAttribute('data-prog-id')); AppState.selectedProgramId = null; await global.DB.touchModified(); closeModal(); await renderRoutinesView(); break;
+      case 'open-day-editor': { const progId = el.getAttribute('data-prog-id'), dayId = el.getAttribute('data-day-id'), prog = await global.DB.db.routines.get(progId), day = dayId ? prog?.days?.find((d) => d.id === dayId) : null; openModal(day ? 'Edit Day' : 'Add Day', `<form id="day-ed-form" data-prog-id="${progId}" data-day-id="${dayId || ''}"><div class="form-group"><label class="form-label">Day Name</label><input name="name" class="input" value="${esc(day?.name || '')}" required /></div><div class="form-group"><label class="form-label">Tag / Hint</label><input name="dayHint" class="input" value="${esc(day?.dayHint || '')}" /></div></form>`, `${day ? `<button class="btn btn-danger" style="margin-right:auto;" data-action="delete-routine-day" data-prog-id="${progId}" data-day-id="${dayId}">Delete Day</button>` : ''}<button class="btn btn-primary" data-action="save-day-form">Save</button>`); break; }
+      case 'save-day-form': { const form = document.getElementById('day-ed-form'), fd = new FormData(form), prog = await global.DB.db.routines.get(form.getAttribute('data-prog-id')), dayId = form.getAttribute('data-day-id'), name = (fd.get('name') || '').trim(); if (!prog || !name) return; prog.days = prog.days || []; if (dayId) prog.days = prog.days.map((d) => d.id === dayId ? { ...d, name, dayHint: (fd.get('dayHint') || '').trim() } : d); else prog.days.push({ id: global.DB.uid('day'), name, dayHint: (fd.get('dayHint') || '').trim(), sortOrder: prog.days.length + 1, items: [] }); await global.DB.db.routines.put(prog); await global.DB.touchModified(); closeModal(); await renderRoutinesView(); break; }
+      case 'delete-routine-day': { const prog = await global.DB.db.routines.get(el.getAttribute('data-prog-id')); if (prog) { prog.days = (prog.days || []).filter((d) => d.id !== el.getAttribute('data-day-id')); await global.DB.db.routines.put(prog); await global.DB.touchModified(); closeModal(); await renderRoutinesView(); } break; }
+      case 'move-routine-day': { const prog = await global.DB.db.routines.get(el.getAttribute('data-prog-id')), idx = Number(el.getAttribute('data-day-idx')), dir = Number(el.getAttribute('data-dir')); if (prog?.days && idx + dir >= 0 && idx + dir < prog.days.length) { const [m] = prog.days.splice(idx, 1); prog.days.splice(idx + dir, 0, m); await global.DB.db.routines.put(prog); await global.DB.touchModified(); await renderRoutinesView(); } break; }
       case 'open-add-ex-to-day': await openCategorizedPickerForDay(el.getAttribute('data-prog-id'), el.getAttribute('data-day-id')); break;
       case 'pick-ex-for-day': await openDayItemConfigModal(el.getAttribute('data-prog-id'), el.getAttribute('data-day-id'), el.getAttribute('data-ex-id'), null); break;
-      case 'open-day-item-config': {
-        const prog = await global.DB.db.routines.get(el.getAttribute('data-prog-id'));
-        const day = prog?.days?.find((d) => d.id === el.getAttribute('data-day-id'));
-        const idx = Number(el.getAttribute('data-item-idx'));
-        const item = day?.items?.[idx];
-        if (item) await openDayItemConfigModal(prog.id, day.id, item.exerciseId, idx);
-        break;
-      }
+      case 'open-day-item-config': { const prog = await global.DB.db.routines.get(el.getAttribute('data-prog-id')), day = prog?.days?.find((d) => d.id === el.getAttribute('data-day-id')), idx = Number(el.getAttribute('data-item-idx')); if (day?.items?.[idx]) await openDayItemConfigModal(prog.id, day.id, day.items[idx].exerciseId, idx); break; }
       case 'add-preset-row': {
-        const ex = await global.DB.db.exercises.get(el.getAttribute('data-ex-id'));
-        const bands = await global.DB.db.bands.orderBy('sortOrder').toArray();
-        const wrap = document.getElementById('dic-preset-rows');
+        const ex = await global.DB.db.exercises.get(el.getAttribute('data-ex-id')), bands = await global.DB.db.bands.orderBy('sortOrder').toArray(), wrap = document.getElementById('dic-preset-rows');
         if (!ex || !wrap) return;
-        const t = ex.tracking || { weight: true, reps: true };
-        const idx = wrap.querySelectorAll('.preset-set-row').length;
-        const div = document.createElement('div');
-        div.className = 'preset-set-row';
+        const t = ex.tracking || { weight: true, reps: true }, idx = wrap.querySelectorAll('.preset-set-row').length;
+        const div = document.createElement('div'); div.className = 'preset-set-row';
         div.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:7px;background:var(--bg-input);border-radius:8px;margin-bottom:6px;';
-        div.innerHTML = `
-          <span class="badge mono">#${idx + 1}</span>
-          ${ex.unilateralMode === 'split_lr' ? `<select class="select-sm ps-side"><option value="R">R</option><option value="L">L</option></select>` : ''}
-          ${t.weight ? `<input type="number" step="0.5" class="input mono text-xs ps-weight" style="width:74px;padding:6px;" placeholder="kg" />` : ''}
-          ${t.band ? `<select class="select-sm ps-band"><option value="">Band</option>${bands.map((b) => `<option value="${b.id}">${esc(b.name.split(' ')[0])}</option>`).join('')}</select>` : ''}
-          ${t.reps ? `<input type="number" class="input mono text-xs ps-reps" style="width:68px;padding:6px;" placeholder="reps" />` : ''}
-          ${t.hold ? `<input type="number" class="input mono text-xs ps-hold" style="width:74px;padding:6px;" placeholder="sec hold" />` : ''}
-          ${t.breaths ? `<input type="number" class="input mono text-xs ps-breaths" style="width:74px;padding:6px;" placeholder="breaths" />` : ''}
-          ${t.distance ? `<input type="number" class="input mono text-xs ps-dist" style="width:74px;padding:6px;" placeholder="m" />` : ''}
-          ${t.time ? `<input type="number" class="input mono text-xs ps-time" style="width:74px;padding:6px;" placeholder="sec" />` : ''}
-          ${t.rir ? `<input type="number" step="0.5" class="input mono text-xs ps-rir" style="width:64px;padding:6px;" placeholder="RIR" />` : ''}
-          <button type="button" class="icon-btn xs danger" onclick="this.closest('.preset-set-row').remove()">×</button>
-        `;
+        div.innerHTML = `<span class="badge mono">#${idx + 1}</span>${ex.unilateralMode === 'split_lr' ? `<select class="select-sm ps-side"><option value="R">R</option><option value="L">L</option></select>` : ''}${t.weight ? `<input type="number" step="0.5" class="input mono text-xs ps-weight" style="width:72px;padding:6px;" placeholder="kg" />` : ''}${t.band ? `<select class="select-sm ps-band"><option value="">Band</option>${bands.map((b) => `<option value="${b.id}">${esc(b.name.split(' ')[0])}</option>`).join('')}</select>` : ''}${t.reps ? `<input type="number" class="input mono text-xs ps-reps" style="width:66px;padding:6px;" placeholder="reps" />` : ''}${t.durationMin ? `<input type="number" class="input mono text-xs ps-dur" style="width:72px;padding:6px;" placeholder="min" />` : ''}${t.hold ? `<input type="number" class="input mono text-xs ps-hold" style="width:72px;padding:6px;" placeholder="sec" />` : ''}${t.breaths ? `<input type="number" class="input mono text-xs ps-breaths" style="width:72px;padding:6px;" placeholder="br" />` : ''}${t.distance ? `<input type="number" class="input mono text-xs ps-dist" style="width:72px;padding:6px;" placeholder="m" />` : ''}${t.custom ? `<input type="number" step="0.5" class="input mono text-xs ps-custom" style="width:72px;padding:6px;" placeholder="${esc(ex.customUnit || 'cm')}" />` : ''}${t.rir ? `<input type="number" step="0.5" class="input mono text-xs ps-rir" style="width:60px;padding:6px;" placeholder="RIR" />` : ''}${t.rpe ? `<input type="number" step="0.5" class="input mono text-xs ps-rpe" style="width:60px;padding:6px;" placeholder="RPE" />` : ''}<button type="button" class="icon-btn xs danger" onclick="this.closest('.preset-set-row').remove()">×</button>`;
         wrap.appendChild(div);
         break;
       }
       case 'save-day-item-config': {
-        const form = document.getElementById('day-item-config-form');
-        const progId = form.getAttribute('data-prog-id'), dayId = form.getAttribute('data-day-id'), exId = form.getAttribute('data-ex-id');
-        const itemIdxRaw = form.getAttribute('data-item-idx');
-        const mode = document.getElementById('dic-mode-select').value;
-        const rows = [...document.querySelectorAll('#dic-preset-rows .preset-set-row')];
+        const form = document.getElementById('day-item-config-form'), progId = form.getAttribute('data-prog-id'), dayId = form.getAttribute('data-day-id'), exId = form.getAttribute('data-ex-id'), itemIdxRaw = form.getAttribute('data-item-idx');
+        const mode = document.getElementById('dic-mode-select').value, rows = [...document.querySelectorAll('#dic-preset-rows .preset-set-row')];
         const nv = (r, cls) => { const v = r.querySelector(cls)?.value; return v === '' || v == null ? null : Number(v); };
-        const presetSets = mode === 'predefined' ? rows.map((r) => ({
-          side: r.querySelector('.ps-side')?.value || null,
-          weight: nv(r, '.ps-weight'), bandId: r.querySelector('.ps-band')?.value || null,
-          reps: nv(r, '.ps-reps'), holdSec: nv(r, '.ps-hold'), breaths: nv(r, '.ps-breaths'),
-          distance: nv(r, '.ps-dist'), timeSec: nv(r, '.ps-time'), rir: nv(r, '.ps-rir')
-        })) : [];
-
-        const prog = await global.DB.db.routines.get(progId);
-        const day = prog?.days?.find((d) => d.id === dayId);
-        if (day) {
-          day.items = day.items || [];
-          const newItem = { exerciseId: exId, mode, supersetGroup: null, presetSets };
-          if (itemIdxRaw !== '') day.items[Number(itemIdxRaw)] = newItem;
-          else day.items.push(newItem);
-          await global.DB.db.routines.put(prog);
-          await global.DB.touchModified();
-          closeModal();
-          await renderRoutinesView();
-          toast('Exercise configured in routine');
-        }
+        const presetSets = mode === 'predefined' ? rows.map((r) => ({ side: r.querySelector('.ps-side')?.value || null, weight: nv(r, '.ps-weight'), bandId: r.querySelector('.ps-band')?.value || null, reps: nv(r, '.ps-reps'), durationMin: nv(r, '.ps-dur'), holdSec: nv(r, '.ps-hold'), breaths: nv(r, '.ps-breaths'), distance: nv(r, '.ps-dist'), customVal: nv(r, '.ps-custom'), rir: nv(r, '.ps-rir'), rpe: nv(r, '.ps-rpe') })) : [];
+        const prog = await global.DB.db.routines.get(progId), day = prog?.days?.find((d) => d.id === dayId);
+        if (day) { day.items = day.items || []; const ni = { exerciseId: exId, mode, supersetGroup: null, presetSets }; if (itemIdxRaw !== '') day.items[Number(itemIdxRaw)] = ni; else day.items.push(ni); await global.DB.db.routines.put(prog); await global.DB.touchModified(); closeModal(); await renderRoutinesView(); toast('Saved'); }
         break;
       }
-      case 'move-day-item': {
-        const prog = await global.DB.db.routines.get(el.getAttribute('data-prog-id'));
-        const day = prog?.days?.find((d) => d.id === el.getAttribute('data-day-id'));
-        const idx = Number(el.getAttribute('data-item-idx')), dir = Number(el.getAttribute('data-dir'));
-        if (day && idx + dir >= 0 && idx + dir < day.items.length) {
-          const [m] = day.items.splice(idx, 1);
-          day.items.splice(idx + dir, 0, m);
-          await global.DB.db.routines.put(prog);
-          await global.DB.touchModified();
-          await renderRoutinesView();
-        }
-        break;
-      }
-      case 'remove-day-item': {
-        const prog = await global.DB.db.routines.get(el.getAttribute('data-prog-id'));
-        const day = prog?.days?.find((d) => d.id === el.getAttribute('data-day-id'));
-        const idx = Number(el.getAttribute('data-item-idx'));
-        if (day) {
-          day.items.splice(idx, 1);
-          await global.DB.db.routines.put(prog);
-          await global.DB.touchModified();
-          await renderRoutinesView();
-        }
-        break;
-      }
+      case 'move-day-item': { const prog = await global.DB.db.routines.get(el.getAttribute('data-prog-id')), day = prog?.days?.find((d) => d.id === el.getAttribute('data-day-id')), idx = Number(el.getAttribute('data-item-idx')), dir = Number(el.getAttribute('data-dir')); if (day && idx + dir >= 0 && idx + dir < day.items.length) { const [m] = day.items.splice(idx, 1); day.items.splice(idx + dir, 0, m); await global.DB.db.routines.put(prog); await global.DB.touchModified(); await renderRoutinesView(); } break; }
+      case 'remove-day-item': { const prog = await global.DB.db.routines.get(el.getAttribute('data-prog-id')), day = prog?.days?.find((d) => d.id === el.getAttribute('data-day-id')); if (day) { day.items.splice(Number(el.getAttribute('data-item-idx')), 1); await global.DB.db.routines.put(prog); await global.DB.touchModified(); await renderRoutinesView(); } break; }
       case 'start-routine-day': await startRoutineDay(el.getAttribute('data-prog-id'), el.getAttribute('data-day-id')); break;
       case 'open-load-routine': {
         const progs = await global.DB.db.routines.orderBy('sortOrder').toArray();
-        openModal('Start Workout from Routine', progs.map((p) => `
-          <div style="margin-bottom:12px;">
-            <div class="form-label">${esc(p.name)}</div>
-            ${(p.days || []).map((d) => `
-              <div class="card" style="padding:10px 12px;margin-bottom:6px;display:flex;justify-content:space-between;align-items:center;gap:8px;">
-                <div><strong>${esc(d.name)}</strong><div class="text-xs muted">${(d.items || []).length} exercises</div></div>
-                <button class="btn btn-sm btn-primary" data-action="start-routine-day" data-prog-id="${p.id}" data-day-id="${d.id}"><i data-lucide="play"></i> Start</button>
-              </div>
-            `).join('')}
-          </div>
-        `).join(''));
+        openModal('Start Workout from Routine', progs.map((p) => `<div style="margin-bottom:12px;"><div class="form-label">${esc(p.name)}</div>${(p.days || []).map((d) => `<div class="card" style="padding:10px 12px;margin-bottom:6px;display:flex;justify-content:space-between;align-items:center;gap:8px;"><div><strong>${esc(d.name)}</strong><div class="text-xs muted">${(d.items || []).length} exercises</div></div><button class="btn btn-sm btn-primary" data-action="start-routine-day" data-prog-id="${p.id}" data-day-id="${d.id}"><i data-lucide="play"></i> Start</button></div>`).join('')}</div>`).join(''));
         break;
       }
 
@@ -2174,7 +2262,7 @@
       case 'date-today': AppState.currentDate = global.DB.todayISO(); await renderDailyLog(); break;
       case 'jump-to-date': AppState.currentDate = el.getAttribute('data-date'); await switchView('log'); break;
       case 'select-cal-date': AppState.calSelectedDate = el.getAttribute('data-date'); await renderAnalyticsView(); break;
-      case 'open-date-picker': openModal('Jump to Date', `<input type="date" id="jump-date-input" class="input mono" value="${AppState.currentDate}" />`, `<button class="btn btn-primary" data-action="confirm-date-picker">Go</button>`); break;
+      case 'open-date-picker': openModal('Jump to Date', `<form><input type="date" id="jump-date-input" class="input mono" value="${AppState.currentDate}" /></form>`, `<button class="btn btn-primary" data-action="confirm-date-picker">Go</button>`); break;
       case 'confirm-date-picker': { const v = document.getElementById('jump-date-input')?.value; if (v) { AppState.currentDate = v; closeModal(); await renderDailyLog(); } break; }
 
       // Timers
@@ -2187,13 +2275,8 @@
       case 'run-ex-timer': { e.stopPropagation(); const ex = await global.DB.db.exercises.get(el.getAttribute('data-ex-id')); if (ex?.timerPreset) { global.TimerEngine.startPreset({ ...ex.timerPreset, title: ex.name }); closeModal(); } break; }
 
       // Anchor & Match
-      case 'toggle-anchor-pill': { if (e.target.closest('button')) return; const w = await getOrCreateWorkoutMeta(AppState.currentDate); const slot = el.getAttribute('data-slot'), exId = el.getAttribute('data-ex-id'); w[slot] = w[slot] || {}; w[slot][exId] = !w[slot][exId]; await global.DB.db.workouts.put(w); await global.DB.touchModified(); await renderDailyLog(); break; }
-      case 'log-anchor-as-sets': {
-        const progs = await global.DB.db.routines.toArray();
-        for (const p of progs) { const d = (p.days || []).find((x) => x.id === 'rt_anchor'); if (d) { await startRoutineDay(p.id, d.id); return; } }
-        toast('Anchor day not found in routines');
-        break;
-      }
+      case 'toggle-anchor-pill': { if (e.target.closest('button')) return; const w = await getOrCreateWorkoutMeta(AppState.currentDate), slot = el.getAttribute('data-slot'), exId = el.getAttribute('data-ex-id'); w[slot] = w[slot] || {}; w[slot][exId] = !w[slot][exId]; await global.DB.db.workouts.put(w); await global.DB.touchModified(); await renderDailyLog(); break; }
+      case 'log-anchor-as-sets': { const progs = await global.DB.db.routines.toArray(); for (const p of progs) { const d = (p.days || []).find((x) => x.id === 'rt_anchor'); if (d) { await startRoutineDay(p.id, d.id); return; } } toast('Anchor routine not found'); break; }
       case 'open-match-mode': await openMatchModeModal(); break;
       case 'toggle-match-step': { const w = await getOrCreateWorkoutMeta(AppState.currentDate); w.matchChecks = w.matchChecks || {}; w.matchChecks[el.getAttribute('data-step-id')] = el.checked; await global.DB.db.workouts.put(w); await global.DB.touchModified(); await renderDailyLog(); break; }
 
@@ -2201,24 +2284,16 @@
       case 'open-add-exercise': {
         const [exercises, categories] = await Promise.all([global.DB.db.exercises.orderBy('name').toArray(), global.DB.db.categories.toArray()]);
         const catMap = Object.fromEntries(categories.map((c) => [c.id, c]));
-        openModal('Add Exercise to Workout', `
-          <div class="search-box" style="margin-bottom:10px;"><i data-lucide="search"></i><input type="text" id="picker-ex-search" placeholder="Search exercises..." /></div>
-          <div style="max-height:55dvh;overflow-y:auto;">${exercises.map((ex) => `<div class="picker-row" data-search="${esc(ex.name.toLowerCase())}" style="display:flex;justify-content:space-between;align-items:center;padding:9px 8px;border-bottom:1px solid var(--border-subtle);cursor:pointer;" data-action="quick-add-to-log" data-ex-id="${ex.id}"><span style="display:flex;align-items:center;gap:8px;"><span class="cat-dot" style="background:${catMap[ex.categoryId]?.color || '#14B8A6'}"></span><strong>${esc(ex.name)}</strong></span><span class="text-xs muted">${esc(catMap[ex.categoryId]?.name || '')}</span></div>`).join('')}</div>
-        `, `<button class="btn btn-secondary" data-action="open-exercise-editor">+ Create New Exercise</button>`);
+        openModal('Add Exercise to Workout', `<div class="search-box" style="margin-bottom:10px;"><i data-lucide="search"></i><input type="text" id="picker-ex-search" placeholder="Search exercises..." /></div><div style="max-height:55dvh;overflow-y:auto;">${exercises.map((ex) => `<div class="picker-row" data-search="${esc(ex.name.toLowerCase())}" style="display:flex;justify-content:space-between;align-items:center;padding:9px 8px;border-bottom:1px solid var(--border-subtle);cursor:pointer;" data-action="quick-add-to-log" data-ex-id="${ex.id}"><span style="display:flex;align-items:center;gap:8px;"><span class="cat-dot" style="background:${catMap[ex.categoryId]?.color || '#14B8A6'}"></span><strong>${esc(ex.name)}</strong></span><span class="text-xs muted">${esc(catMap[ex.categoryId]?.name || '')}</span></div>`).join('')}</div>`, `<button class="btn btn-secondary" data-action="open-exercise-editor">+ Create New Exercise</button>`);
         break;
       }
       case 'quick-add-to-log': {
-        const exId = el.getAttribute('data-ex-id');
-        const w = await getOrCreateWorkoutMeta(AppState.currentDate);
+        const exId = el.getAttribute('data-ex-id'), w = await getOrCreateWorkoutMeta(AppState.currentDate);
         if (!w.exerciseOrder.includes(exId)) { w.exerciseOrder.push(exId); await global.DB.db.workouts.put(w); await global.DB.touchModified(); }
         closeModal();
         if (AppState.view !== 'log') await switchView('log');
-        if (AppState.activeWorkout.running && !AppState.activeWorkout.minimized) {
-          await handleAction('quick-add-blank-set', { getAttribute: () => exId }, e);
-        } else {
-          await renderDailyLog();
-          await openSetModal(exId);
-        }
+        if (AppState.activeWorkout.running && !AppState.activeWorkout.minimized) await handleAction('quick-add-blank-set', { getAttribute: () => exId }, e);
+        else { await renderDailyLog(); await openSetModal(exId); }
         break;
       }
       case 'open-add-set': await openSetModal(el.getAttribute('data-ex-id'), null); break;
@@ -2227,9 +2302,7 @@
         e.stopPropagation();
         const s = await global.DB.db.sets.get(el.getAttribute('data-set-id'));
         if (s) {
-          s.completed = !s.completed;
-          await global.DB.db.sets.put(s);
-          await global.DB.touchModified();
+          s.completed = !s.completed; await global.DB.db.sets.put(s); await global.DB.touchModified();
           if (s.completed && AppState.activeWorkout.running && AppState.uiConfig.autoStartRestTimer) {
             const ex = await global.DB.db.exercises.get(s.exerciseId);
             if (ex && ex.defaultRestSec > 0) global.TimerEngine.startPreset({ mode: 'rest', title: 'Rest', cycles: 1, phases: [{ name: `Rest (${ex.name.slice(0, 14)})`, sec: ex.defaultRestSec, tone: 'amber' }] });
@@ -2240,231 +2313,81 @@
       }
       case 'toggle-modal-chip': el.classList.toggle('active'); break;
       case 'save-set-form': await saveSetFromModal(); break;
-      case 'delete-set': {
-        const id = el.getAttribute('data-set-id'), backup = await global.DB.db.sets.get(id);
-        await global.DB.db.sets.delete(id);
-        await global.DB.touchModified();
-        closeModal();
-        await renderDailyLog();
-        if (backup) toast('Set deleted', 5500, async () => { await global.DB.db.sets.put(backup); await global.DB.touchModified(); await renderDailyLog(); });
-        break;
-      }
+      case 'delete-set': { const id = el.getAttribute('data-set-id'), b = await global.DB.db.sets.get(id); await global.DB.db.sets.delete(id); await global.DB.touchModified(); closeModal(); await renderDailyLog(); if (b) toast('Set deleted', 5500, async () => { await global.DB.db.sets.put(b); await global.DB.touchModified(); await renderDailyLog(); }); break; }
 
-      // Exercise Card & Day Actions (Including Reorder Up/Down)
+      // Exercise Card & Day Actions
       case 'inspect-exercise': await renderSideInspector(el.getAttribute('data-ex-id')); if (window.innerWidth < 900) await openDossierModal(el.getAttribute('data-ex-id')); break;
       case 'open-dossier-card': await openDossierModal(el.getAttribute('data-ex-id')); break;
-      case 'open-ex-card-menu': {
-        const exId = el.getAttribute('data-ex-id');
-        openModal('Exercise Options', `
-          <div style="display:flex;flex-direction:column;gap:8px;">
-            <div class="form-grid-2">
-              <button class="btn btn-secondary" data-action="move-log-ex" data-ex-id="${exId}" data-dir="-1">↑ Move Up</button>
-              <button class="btn btn-secondary" data-action="move-log-ex" data-ex-id="${exId}" data-dir="1">↓ Move Down</button>
-            </div>
-            <button class="btn btn-secondary" data-action="open-exercise-editor" data-ex-id="${exId}">Edit Exercise / Media / Timer</button>
-            <button class="btn btn-secondary" data-action="toggle-superset" data-ex-id="${exId}">Toggle Superset Grouping</button>
-            <button class="btn btn-danger" data-action="remove-ex-from-day" data-ex-id="${exId}">Remove From Today's Log</button>
-          </div>
-        `);
-        break;
-      }
-      case 'move-log-ex': {
-        const exId = el.getAttribute('data-ex-id'), dir = Number(el.getAttribute('data-dir'));
-        const w = await getOrCreateWorkoutMeta(AppState.currentDate);
-        const idx = (w.exerciseOrder || []).indexOf(exId);
-        if (idx >= 0 && idx + dir >= 0 && idx + dir < w.exerciseOrder.length) {
-          const [m] = w.exerciseOrder.splice(idx, 1);
-          w.exerciseOrder.splice(idx + dir, 0, m);
-          await global.DB.db.workouts.put(w);
-          await global.DB.touchModified();
-          closeModal();
-          await renderDailyLog();
-        }
-        break;
-      }
+      case 'open-ex-card-menu': { const exId = el.getAttribute('data-ex-id'); openModal('Exercise Options', `<div style="display:flex;flex-direction:column;gap:8px;"><div class="form-grid-2"><button class="btn btn-secondary" data-action="move-log-ex" data-ex-id="${exId}" data-dir="-1">↑ Move Up</button><button class="btn btn-secondary" data-action="move-log-ex" data-ex-id="${exId}" data-dir="1">↓ Move Down</button></div><button class="btn btn-secondary" data-action="open-exercise-editor" data-ex-id="${exId}">Edit Exercise / Media / Timer</button><button class="btn btn-secondary" data-action="toggle-superset" data-ex-id="${exId}">Toggle Superset</button><button class="btn btn-danger" data-action="remove-ex-from-day" data-ex-id="${exId}">Remove From Today</button></div>`); break; }
+      case 'move-log-ex': { const exId = el.getAttribute('data-ex-id'), dir = Number(el.getAttribute('data-dir')), w = await getOrCreateWorkoutMeta(AppState.currentDate), idx = (w.exerciseOrder || []).indexOf(exId); if (idx >= 0 && idx + dir >= 0 && idx + dir < w.exerciseOrder.length) { const [m] = w.exerciseOrder.splice(idx, 1); w.exerciseOrder.splice(idx + dir, 0, m); await global.DB.db.workouts.put(w); await global.DB.touchModified(); closeModal(); await renderDailyLog(); } break; }
       case 'toggle-superset': { const exId = el.getAttribute('data-ex-id'), w = await getOrCreateWorkoutMeta(AppState.currentDate); w.supersets = w.supersets || {}; w.supersets[exId] = w.supersets[exId] ? null : 'A'; await global.DB.db.workouts.put(w); await global.DB.touchModified(); closeModal(); await renderDailyLog(); break; }
       case 'remove-ex-from-day': { const exId = el.getAttribute('data-ex-id'), w = await getOrCreateWorkoutMeta(AppState.currentDate); w.exerciseOrder = (w.exerciseOrder || []).filter((id) => id !== exId); await global.DB.db.workouts.put(w); const ds = await global.DB.db.sets.where({ date: AppState.currentDate, exerciseId: exId }).toArray(); await global.DB.db.sets.bulkDelete(ds.map((s) => s.id)); await global.DB.touchModified(); closeModal(); await renderDailyLog(); break; }
-
-      case 'open-day-actions':
-        openModal(`Workout Actions · ${AppState.currentDate}`, `
-          <div style="display:flex;flex-direction:column;gap:8px;">
-            <button class="btn btn-secondary" data-action="edit-workout-comment">Add / Edit Workout Comment</button>
-            <button class="btn btn-secondary" data-action="save-day-as-routine">Save Today as Routine</button>
-            <button class="btn btn-secondary" data-action="share-workout-text">Copy Formatted Workout Text</button>
-            <button class="btn btn-primary" data-action="share-workout-png">Download Summary PNG Card</button>
-            <button class="btn btn-secondary" data-action="copy-workout-to-today">Copy This Day to Today</button>
-            <button class="btn btn-danger" data-action="clear-day-workout">Clear Entire Day</button>
-          </div>
-        `);
-        break;
-      case 'edit-workout-comment': { const w = await getOrCreateWorkoutMeta(AppState.currentDate); openModal('Workout Comment', `<textarea id="day-comment-input" class="textarea">${esc(w.comment || '')}</textarea>`, `<button class="btn btn-primary" data-action="save-workout-comment">Save</button>`); break; }
+      case 'open-day-actions': openModal(`Workout Actions · ${AppState.currentDate}`, `<div style="display:flex;flex-direction:column;gap:8px;"><button class="btn btn-secondary" data-action="edit-workout-comment">Add / Edit Workout Comment</button><button class="btn btn-secondary" data-action="save-day-as-routine">Save Today as Routine</button><button class="btn btn-secondary" data-action="share-workout-text">Copy Formatted Text</button><button class="btn btn-primary" data-action="share-workout-png">Download Summary PNG</button><button class="btn btn-secondary" data-action="copy-workout-to-today">Copy This Day to Today</button><button class="btn btn-danger" data-action="clear-day-workout">Clear Entire Day</button></div>`); break;
+      case 'edit-workout-comment': { const w = await getOrCreateWorkoutMeta(AppState.currentDate); openModal('Workout Comment', `<form><textarea id="day-comment-input" class="textarea">${esc(w.comment || '')}</textarea></form>`, `<button class="btn btn-primary" data-action="save-workout-comment">Save</button>`); break; }
       case 'save-workout-comment': { const w = await getOrCreateWorkoutMeta(AppState.currentDate); w.comment = (document.getElementById('day-comment-input')?.value || '').trim(); await global.DB.db.workouts.put(w); await global.DB.touchModified(); closeModal(); await renderDailyLog(); break; }
-      case 'share-workout-text': {
-        const [sets, exercises, bands] = await Promise.all([global.DB.db.sets.where('date').equals(AppState.currentDate).sortBy('sortOrder'), global.DB.db.exercises.toArray(), global.DB.db.bands.toArray()]);
-        const exMap = Object.fromEntries(exercises.map((x) => [x.id, x.name])), bandMap = Object.fromEntries(bands.map((b) => [b.id, b]));
-        const lines = [`KineticOS Workout · ${AppState.currentDate}`, ''];
-        const byEx = {};
-        for (const s of sets) (byEx[s.exerciseId] ||= []).push(s);
-        for (const [id, list] of Object.entries(byEx)) { lines.push(`# ${exMap[id] || id}`); list.forEach((s, i) => lines.push(`  ${i + 1}. ${formatSetBrief(s, bandMap)}`)); }
-        await copyText(lines.join('\n')); closeModal(); break;
-      }
+      case 'share-workout-text': { const [sets, exercises, bands] = await Promise.all([global.DB.db.sets.where('date').equals(AppState.currentDate).sortBy('sortOrder'), global.DB.db.exercises.toArray(), global.DB.db.bands.toArray()]); const exMap = Object.fromEntries(exercises.map((x) => [x.id, x])), bandMap = Object.fromEntries(bands.map((b) => [b.id, b])); const lines = [`KineticOS Workout · ${AppState.currentDate}`, '']; const byEx = {}; for (const s of sets) (byEx[s.exerciseId] ||= []).push(s); for (const [id, list] of Object.entries(byEx)) { lines.push(`# ${exMap[id]?.name || id}`); list.forEach((s, i) => lines.push(`  ${i + 1}. ${formatSetBrief(s, bandMap, exMap[id])}`)); } await copyText(lines.join('\n')); closeModal(); break; }
       case 'share-workout-png': { const a = document.createElement('a'); a.href = await global.AnalyticsEngine.generateWorkoutCardPNG(AppState.currentDate); a.download = `KineticOS_${AppState.currentDate}.png`; a.click(); toast('PNG downloaded'); closeModal(); break; }
-      case 'copy-workout-to-today': {
-        const today = global.DB.todayISO(), srcSets = await global.DB.db.sets.where('date').equals(AppState.currentDate).sortBy('sortOrder'), targetW = await getOrCreateWorkoutMeta(today);
-        const cloned = srcSets.map((s) => { if (!targetW.exerciseOrder.includes(s.exerciseId)) targetW.exerciseOrder.push(s.exerciseId); return { ...s, id: global.DB.uid('set'), date: today, completed: false }; });
-        if (cloned.length) await global.DB.db.sets.bulkPut(cloned);
-        await global.DB.db.workouts.put(targetW); await global.DB.touchModified(); AppState.currentDate = today; closeModal(); await renderDailyLog(); toast('Copied to Today'); break;
-      }
-      case 'clear-day-workout': {
-        if (!confirm(`Clear all sets and sessions on ${AppState.currentDate}?`)) return;
-        const ds = await global.DB.db.sets.where('date').equals(AppState.currentDate).toArray();
-        const ss = await global.DB.db.sessions.where('date').equals(AppState.currentDate).toArray();
-        await global.DB.db.sets.bulkDelete(ds.map((s) => s.id));
-        await global.DB.db.sessions.bulkDelete(ss.map((s) => s.id));
-        await global.DB.db.workouts.delete(AppState.currentDate);
-        await global.DB.touchModified(); closeModal(); await renderDailyLog(); toast('Day cleared'); break;
-      }
+      case 'copy-workout-to-today': { const today = global.DB.todayISO(), srcSets = await global.DB.db.sets.where('date').equals(AppState.currentDate).sortBy('sortOrder'), targetW = await getOrCreateWorkoutMeta(today); const cloned = srcSets.map((s) => { if (!targetW.exerciseOrder.includes(s.exerciseId)) targetW.exerciseOrder.push(s.exerciseId); return { ...s, id: global.DB.uid('set'), sessionId: null, date: today, completed: false }; }); if (cloned.length) await global.DB.db.sets.bulkPut(cloned); await global.DB.db.workouts.put(targetW); await global.DB.touchModified(); AppState.currentDate = today; closeModal(); await renderDailyLog(); toast('Copied to Today'); break; }
+      case 'clear-day-workout': { if (!confirm(`Clear all sets and sessions on ${AppState.currentDate}?`)) return; const ds = await global.DB.db.sets.where('date').equals(AppState.currentDate).toArray(), ss = await global.DB.db.sessions.where('date').equals(AppState.currentDate).toArray(); await global.DB.db.sets.bulkDelete(ds.map((s) => s.id)); await global.DB.db.sessions.bulkDelete(ss.map((s) => s.id)); await global.DB.db.workouts.delete(AppState.currentDate); await global.DB.touchModified(); closeModal(); await renderDailyLog(); toast('Day cleared'); break; }
 
-      // Exercise / Category / Phase / Match CRUD
+      // Exercise / Category / Phase / Match CRUD (Orphan-Clean Delete!)
       case 'open-exercise-editor': await openExerciseEditorModal(el.getAttribute('data-ex-id') || null); break;
       case 'save-exercise-form': await saveExerciseFromModal(); break;
-      case 'delete-exercise': if (!confirm('Delete exercise?')) return; await global.DB.db.exercises.delete(el.getAttribute('data-ex-id')); await global.DB.touchModified(); closeModal(); await renderRoutinesView(); break;
+      case 'delete-exercise': if (!confirm('Delete exercise and clean it from routines?')) return; await global.DB.deleteExerciseClean(el.getAttribute('data-ex-id')); closeModal(); if (AppState.view === 'routines') await renderRoutinesView(); else await renderDailyLog(); toast('Exercise deleted'); break;
       case 'toggle-ex-fav': { const ex = await global.DB.db.exercises.get(el.getAttribute('data-ex-id')); if (ex) { ex.isFavorite = !ex.isFavorite; await global.DB.db.exercises.put(ex); await global.DB.touchModified(); await renderRoutinesView(); } break; }
-      case 'search-online-exercise': {
-        const q = (document.getElementById('online-ex-query')?.value || '').trim(), out = document.getElementById('online-ex-results');
-        if (!q || !out) return;
-        if (!navigator.onLine) { out.innerHTML = '<span class="text-xs muted">Offline.</span>'; return; }
-        out.innerHTML = '<span class="text-xs muted">Searching...</span>';
-        try {
-          const data = await (await fetch(`https://wger.de/api/v2/exercise/search/?term=${encodeURIComponent(q)}&language=english`)).json();
-          out.innerHTML = (data.suggestions || []).slice(0, 5).map((item) => `<div style="display:flex;justify-content:space-between;padding:5px;border:1px solid var(--border-subtle);border-radius:6px;margin-bottom:4px;"><span class="text-sm">${esc(item.value)}</span><button type="button" class="btn btn-sm btn-primary" data-action="apply-online-ex" data-name="${esc(item.value)}" data-img="${esc(item.data?.image ? (item.data.image.startsWith('http') ? item.data.image : 'https://wger.de' + item.data.image) : '')}">Use</button></div>`).join('') || '<span class="text-xs muted">No matches.</span>';
-        } catch { out.innerHTML = '<span class="text-xs muted">Fetch failed.</span>'; }
-        break;
-      }
-      case 'apply-online-ex': document.getElementById('ex-ed-name').value = el.getAttribute('data-name') || ''; if (el.getAttribute('data-img')) { document.getElementById('ex-ed-media-type').value = 'url'; document.getElementById('ex-ed-media-val').value = el.getAttribute('data-img'); } toast('Filled from online library'); break;
+      case 'search-online-exercise': { const q = (document.getElementById('online-ex-query')?.value || '').trim(), out = document.getElementById('online-ex-results'); if (!q || !out) return; if (!navigator.onLine) { out.innerHTML = '<span class="text-xs muted">Offline.</span>'; return; } out.innerHTML = '<span class="text-xs muted">Searching...</span>'; try { const data = await (await fetch(`https://wger.de/api/v2/exercise/search/?term=${encodeURIComponent(q)}&language=english`)).json(); out.innerHTML = (data.suggestions || []).slice(0, 5).map((item) => `<div style="display:flex;justify-content:space-between;padding:5px;border:1px solid var(--border-subtle);border-radius:6px;margin-bottom:4px;"><span class="text-sm">${esc(item.value)}</span><button type="button" class="btn btn-sm btn-primary" data-action="apply-online-ex" data-name="${esc(item.value)}" data-img="${esc(item.data?.image ? (item.data.image.startsWith('http') ? item.data.image : 'https://wger.de' + item.data.image) : '')}">Use</button></div>`).join('') || '<span class="text-xs muted">No matches.</span>'; } catch { out.innerHTML = '<span class="text-xs muted">Fetch failed.</span>'; } break; }
+      case 'apply-online-ex': document.getElementById('ex-ed-name').value = el.getAttribute('data-name') || ''; if (el.getAttribute('data-img')) { document.getElementById('ex-ed-media-type').value = 'url'; document.getElementById('ex-ed-media-val').value = el.getAttribute('data-img'); } toast('Filled'); break;
 
       case 'open-category-editor': { const c = el.getAttribute('data-cat-id') ? await global.DB.db.categories.get(el.getAttribute('data-cat-id')) : null; openModal(c ? 'Edit Category' : 'New Category', `<form id="cat-ed-form" data-cat-id="${c?.id || ''}"><div class="form-group"><label class="form-label">Name</label><input name="name" class="input" value="${esc(c?.name || '')}" /></div><div class="form-group"><label class="form-label">Colour</label><input type="color" name="color" class="input" style="height:40px;" value="${c?.color || '#14B8A6'}" /></div></form>`, `<button class="btn btn-primary" data-action="save-category-form">Save</button>`); break; }
       case 'save-category-form': { const form = document.getElementById('cat-ed-form'), fd = new FormData(form); if (!fd.get('name')?.trim()) return; await global.DB.db.categories.put({ id: form.getAttribute('data-cat-id') || global.DB.uid('cat'), name: fd.get('name').trim(), color: fd.get('color') || '#14B8A6', sortOrder: 99 }); await global.DB.touchModified(); closeModal(); await renderRoutinesView(); break; }
       case 'delete-category': await global.DB.db.categories.delete(el.getAttribute('data-cat-id')); await global.DB.touchModified(); await renderRoutinesView(); break;
       case 'set-active-phase': { const id = el.getAttribute('data-ph-id'); for (const p of await global.DB.db.phases.toArray()) { p.active = p.id === id; await global.DB.db.phases.put(p); } await global.DB.touchModified(); await renderRoutinesView(); break; }
       case 'toggle-milestone': { const p = await global.DB.db.phases.get(el.getAttribute('data-ph-id')), msId = el.getAttribute('data-ms-id'); if (p) { p.milestones = (p.milestones || []).map((m) => m.id === msId ? { ...m, done: el.checked } : m); await global.DB.db.phases.put(p); await global.DB.touchModified(); await renderRoutinesView(); } break; }
-      case 'open-phase-editor': { const p = el.getAttribute('data-ph-id') ? await global.DB.db.phases.get(el.getAttribute('data-ph-id')) : null; openModal(p ? 'Edit Phase' : 'New Phase', `<form id="phase-ed-form" data-ph-id="${p?.id || ''}"><div class="form-grid-2"><div class="form-group"><label class="form-label">Name</label><input name="name" class="input" value="${esc(p?.name || '')}" /></div><div class="form-group"><label class="form-label">Timeframe</label><input name="months" class="input" value="${esc(p?.months || '')}" /></div></div><div class="form-group"><label class="form-label">Objective</label><textarea name="objective" class="textarea">${esc(p?.objective || '')}</textarea></div><div class="form-group"><label class="form-label">Loading Note</label><input name="loadingNote" class="input" value="${esc(p?.loadingNote || '')}" /></div><div class="form-group"><label class="form-label">Milestones (one per line)</label><textarea name="milestones" class="textarea">${esc((p?.milestones || []).map((m) => m.label).join('\n'))}</textarea></div></form>`, `<button class="btn btn-primary" data-action="save-phase-form">Save</button>`); break; }
-      case 'save-phase-form': { const form = document.getElementById('phase-ed-form'), fd = new FormData(form), id = form.getAttribute('data-ph-id') || global.DB.uid('ph'), ex = await global.DB.db.phases.get(id); await global.DB.db.phases.put({ id, name: fd.get('name').trim() || 'Phase', months: fd.get('months').trim(), active: ex ? ex.active : false, sortOrder: ex ? ex.sortOrder : 99, objective: fd.get('objective').trim(), loadingNote: fd.get('loadingNote').trim(), milestones: (fd.get('milestones') || '').split('\n').map((s) => s.trim()).filter(Boolean).map((label, i) => ({ id: ex?.milestones?.[i]?.id || global.DB.uid('ms'), label, done: ex?.milestones?.[i]?.done || false })) }); await global.DB.touchModified(); closeModal(); await renderRoutinesView(); break; }
+      case 'open-phase-editor': { e.stopPropagation(); const p = el.getAttribute('data-ph-id') ? await global.DB.db.phases.get(el.getAttribute('data-ph-id')) : null; openModal(p ? 'Edit Phase' : 'New Phase', `<form id="phase-ed-form" data-ph-id="${p?.id || ''}"><div class="form-grid-2"><div class="form-group"><label class="form-label">Name</label><input name="name" class="input" value="${esc(p?.name || '')}" /></div><div class="form-group"><label class="form-label">Timeframe</label><input name="months" class="input" value="${esc(p?.months || '')}" /></div></div><div class="form-group"><label class="form-label">Objective</label><textarea name="objective" class="textarea">${esc(p?.objective || '')}</textarea></div><div class="form-group"><label class="form-label">Loading Note</label><input name="loadingNote" class="input" value="${esc(p?.loadingNote || '')}" /></div><div class="form-group"><label class="form-label">Milestones (one per line)</label><textarea name="milestones" class="textarea">${esc((p?.milestones || []).map((m) => m.label).join('\n'))}</textarea></div></form>`, `<button class="btn btn-primary" data-action="save-phase-form">Save</button>`); break; }
+      case 'save-phase-form': { const form = document.getElementById('phase-ed-form'), fd = new FormData(form), id = form.getAttribute('data-ph-id') || global.DB.uid('ph'), ex = await global.DB.db.phases.get(id); await global.DB.db.phases.put({ id, name: fd.get('name').trim() || 'Phase', months: fd.get('months').trim(), active: ex ? ex.active : false, sortOrder: ex ? ex.sortOrder : 99, objective: fd.get('objective').trim(), loadingNote: fd.get('loadingNote').trim(), milestones: (fd.get('milestones') || '').split('\n').map((s) => s.trim()).filter(Boolean).map((label, i) => ({ id: ex?.milestones?.[i]?.id || global.DB.uid('ms'), label, done: ex?.milestones?.[i]?.done || false })) }); await global.DB.touchModified(); closeModal(); if (AppState.view === 'log') await renderDailyLog(); else await renderRoutinesView(); break; }
       case 'delete-phase': await global.DB.db.phases.delete(el.getAttribute('data-ph-id')); await global.DB.touchModified(); await renderRoutinesView(); break;
-      case 'open-match-editor': { const mp = (await global.DB.db.matchProtocols.toArray())[0] || { id: 'mp_volleyball', name: 'Match Protocol', ruleNote: '', preMatchSteps: [], courtCues: [], postDecompressionSec: 60, postDecompressionNote: '' }; openModal('Edit Match Protocol', `<form id="mp-ed-form" data-mp-id="${mp.id}"><div class="form-group"><label class="form-label">Name</label><input name="name" class="input" value="${esc(mp.name)}" /></div><div class="form-group"><label class="form-label">Rule Note</label><input name="ruleNote" class="input" value="${esc(mp.ruleNote)}" /></div><div class="form-group"><label class="form-label">Pre-Match Steps</label><textarea name="steps" class="textarea">${esc((mp.preMatchSteps || []).map((s) => s.label).join('\n'))}</textarea></div><div class="form-group"><label class="form-label">Court Cues</label><textarea name="cues" class="textarea">${esc((mp.courtCues || []).join('\n'))}</textarea></div><div class="form-grid-2"><div class="form-group"><label class="form-label">Timer (s)</label><input type="number" name="sec" class="input mono" value="${mp.postDecompressionSec || 60}" /></div><div class="form-group"><label class="form-label">Note</label><input name="note" class="input" value="${esc(mp.postDecompressionNote || '')}" /></div></div></form>`, `<button class="btn btn-primary" data-action="save-match-form">Save</button>`); break; }
-      case 'save-match-form': { const form = document.getElementById('mp-ed-form'), fd = new FormData(form); await global.DB.db.matchProtocols.put({ id: form.getAttribute('data-mp-id') || 'mp_volleyball', name: fd.get('name').trim(), ruleNote: fd.get('ruleNote').trim(), preMatchSteps: fd.get('steps').split('\n').map((s) => s.trim()).filter(Boolean).map((label, i) => ({ id: `pm_${i + 1}`, label })), courtCues: fd.get('cues').split('\n').map((s) => s.trim()).filter(Boolean), postDecompressionSec: Number(fd.get('sec')) || 60, postDecompressionNote: fd.get('note').trim() }); await global.DB.touchModified(); closeModal(); await renderRoutinesView(); break; }
+      case 'open-match-editor': { e.stopPropagation(); const mp = (await global.DB.db.matchProtocols.toArray())[0] || { id: 'mp_volleyball', name: 'Match Protocol', ruleNote: '', preMatchSteps: [], courtCues: [], postDecompressionSec: 60, postDecompressionNote: '' }; openModal('Edit Match Protocol', `<form id="mp-ed-form" data-mp-id="${mp.id}"><div class="form-group"><label class="form-label">Name</label><input name="name" class="input" value="${esc(mp.name)}" /></div><div class="form-group"><label class="form-label">Rule Note</label><input name="ruleNote" class="input" value="${esc(mp.ruleNote)}" /></div><div class="form-group"><label class="form-label">Pre-Match Steps</label><textarea name="steps" class="textarea">${esc((mp.preMatchSteps || []).map((s) => s.label).join('\n'))}</textarea></div><div class="form-group"><label class="form-label">Court Cues</label><textarea name="cues" class="textarea">${esc((mp.courtCues || []).join('\n'))}</textarea></div><div class="form-grid-2"><div class="form-group"><label class="form-label">Timer (s)</label><input type="number" name="sec" class="input mono" value="${mp.postDecompressionSec || 60}" /></div><div class="form-group"><label class="form-label">Note</label><input name="note" class="input" value="${esc(mp.postDecompressionNote || '')}" /></div></div></form>`, `<button class="btn btn-primary" data-action="save-match-form">Save</button>`); break; }
+      case 'save-match-form': { const form = document.getElementById('mp-ed-form'), fd = new FormData(form); await global.DB.db.matchProtocols.put({ id: form.getAttribute('data-mp-id') || 'mp_volleyball', name: fd.get('name').trim(), ruleNote: fd.get('ruleNote').trim(), preMatchSteps: fd.get('steps').split('\n').map((s) => s.trim()).filter(Boolean).map((label, i) => ({ id: `pm_${i + 1}`, label })), courtCues: fd.get('cues').split('\n').map((s) => s.trim()).filter(Boolean), postDecompressionSec: Number(fd.get('sec')) || 60, postDecompressionNote: fd.get('note').trim() }); await global.DB.touchModified(); closeModal(); if (AppState.view === 'log') await renderDailyLog(); else await renderRoutinesView(); break; }
 
-      // Atlas Actions
+      // Atlas Actions (Including Direct Jump to Progress Graph!)
       case 'atlas-zoom-in': global.AnatomyAtlas.adjustZoom(0.25); break;
       case 'atlas-zoom-out': global.AnatomyAtlas.adjustZoom(-0.25); break;
       case 'atlas-zoom-reset': global.AnatomyAtlas.resetZoom(); break;
-      case 'atlas-assign-modal': {
-        const structId = el.getAttribute('data-struct-id'), st = global.AnatomyAtlas.STRUCT_MAP[structId], exercises = await global.DB.db.exercises.orderBy('name').toArray();
-        openModal(`Assign → ${st?.name || structId}`, `<form id="atlas-assign-form" data-struct-id="${structId}"><div class="form-group"><label class="form-label">Exercise</label><select name="exerciseId" class="select">${exercises.map((ex) => `<option value="${ex.id}">${esc(ex.name)}</option>`).join('')}</select></div><div class="form-group"><label class="form-label">Role</label><select name="role" class="select"><option value="primary">Primary</option><option value="secondary">Secondary</option></select></div></form>`, `<button class="btn btn-primary" data-action="save-atlas-assign">Assign</button>`);
+      case 'jump-to-ex-graph': {
+        const exId = el.getAttribute('data-ex-id');
+        AppState.graphExerciseId = exId;
+        AppState.subtabs.analytics = 'graphs-view';
+        await switchView('analytics');
         break;
       }
+      case 'atlas-assign-modal': { const sId = el.getAttribute('data-struct-id'), st = global.AnatomyAtlas.STRUCT_MAP[sId], exercises = await global.DB.db.exercises.orderBy('name').toArray(); openModal(`Assign → ${st?.name || sId}`, `<form id="atlas-assign-form" data-struct-id="${sId}"><div class="form-group"><label class="form-label">Exercise</label><select name="exerciseId" class="select">${exercises.map((ex) => `<option value="${ex.id}">${esc(ex.name)}</option>`).join('')}</select></div><div class="form-group"><label class="form-label">Role</label><select name="role" class="select"><option value="primary">Primary</option><option value="secondary">Secondary</option></select></div></form>`, `<button class="btn btn-primary" data-action="save-atlas-assign">Assign</button>`); break; }
       case 'save-atlas-assign': { const form = document.getElementById('atlas-assign-form'), fd = new FormData(form), sId = form.getAttribute('data-struct-id'), ex = await global.DB.db.exercises.get(fd.get('exerciseId')), key = fd.get('role') === 'primary' ? 'primaryMuscles' : 'secondaryMuscles'; if (ex) { ex[key] = [...new Set([...(ex[key] || []), sId])]; await global.DB.db.exercises.put(ex); await global.DB.touchModified(); closeModal(); await global.AnatomyAtlas.selectStructure(sId); } break; }
-      case 'atlas-unassign': {
-        const structId = el.getAttribute('data-struct-id'), exId = el.getAttribute('data-ex-id'), key = el.getAttribute('data-role') === 'primary' ? 'primaryMuscles' : 'secondaryMuscles';
-        const ex = await global.DB.db.exercises.get(exId);
-        if (ex) {
-          ex[key] = (ex[key] || []).filter((id) => id !== structId);
-          await global.DB.db.exercises.put(ex); await global.DB.touchModified(); await global.AnatomyAtlas.selectStructure(structId);
-          toast(`Unlinked ${ex.name}`, 6000, async () => { const c = await global.DB.db.exercises.get(exId); if (c) { c[key] = [...new Set([...(c[key] || []), structId])]; await global.DB.db.exercises.put(c); await global.DB.touchModified(); await global.AnatomyAtlas.selectStructure(structId); } });
-        }
-        break;
-      }
+      case 'atlas-unassign': { const sId = el.getAttribute('data-struct-id'), exId = el.getAttribute('data-ex-id'), key = el.getAttribute('data-role') === 'primary' ? 'primaryMuscles' : 'secondaryMuscles', ex = await global.DB.db.exercises.get(exId); if (ex) { ex[key] = (ex[key] || []).filter((id) => id !== sId); await global.DB.db.exercises.put(ex); await global.DB.touchModified(); await global.AnatomyAtlas.selectStructure(sId); toast(`Unlinked ${ex.name}`, 6000, async () => { const c = await global.DB.db.exercises.get(exId); if (c) { c[key] = [...new Set([...(c[key] || []), sId])]; await global.DB.db.exercises.put(c); await global.DB.touchModified(); await global.AnatomyAtlas.selectStructure(sId); } }); } break; }
 
-      // Analytics / Goals (With Edit!) / Calculators
+      // Analytics / Goals / Calculators
       case 'cal-prev': AppState.calMonth--; if (AppState.calMonth < 0) { AppState.calMonth = 11; AppState.calYear--; } await renderAnalyticsView(); break;
       case 'cal-next': AppState.calMonth++; if (AppState.calMonth > 11) { AppState.calMonth = 0; AppState.calYear++; } await renderAnalyticsView(); break;
       case 'set-pr-mode': AppState.prMode = el.getAttribute('data-mode'); await renderAnalyticsView(); break;
-      case 'open-goal-editor': {
-        const gId = el.getAttribute('data-goal-id');
-        const g = gId ? await global.DB.db.goals.get(gId) : null;
-        openModal(g ? 'Edit Goal' : 'Add Exercise Goal', `
-          <form id="goal-ed-form" data-ex-id="${el.getAttribute('data-ex-id')}" data-goal-id="${g?.id || ''}">
-            <div class="form-group"><label class="form-label">Metric</label><select name="metricType" class="select">${['Max Weight', 'Est 1RM', 'Workout Volume', 'Max Reps', 'Max Hold'].map((m) => `<option ${g?.metricType === m ? 'selected' : ''}>${m}</option>`).join('')}</select></div>
-            <div class="form-group"><label class="form-label">Target Value</label><input type="number" step="0.5" name="targetValue" class="input mono" value="${g?.targetValue ?? ''}" required /></div>
-            <div class="form-grid-2">
-              <div class="form-group"><label class="form-label">Start Date</label><input type="date" name="startDate" class="input mono" value="${g?.startDate || global.DB.todayISO()}" /></div>
-              <div class="form-group"><label class="form-label">Target Date</label><input type="date" name="endDate" class="input mono" value="${g?.endDate || ''}" /></div>
-            </div>
-          </form>
-        `, `<button class="btn btn-primary" data-action="save-goal-form">Save Goal</button>`);
-        break;
-      }
-      case 'save-goal-form': {
-        const form = document.getElementById('goal-ed-form'), fd = new FormData(form);
-        await global.DB.db.goals.put({ id: form.getAttribute('data-goal-id') || global.DB.uid('goal'), exerciseId: form.getAttribute('data-ex-id'), metricType: fd.get('metricType'), targetValue: Number(fd.get('targetValue')) || 0, startDate: fd.get('startDate') || null, endDate: fd.get('endDate') || null, achieved: false });
-        await global.DB.touchModified(); closeModal(); await renderAnalyticsView(); break;
-      }
+      case 'open-goal-editor': { const gId = el.getAttribute('data-goal-id'), g = gId ? await global.DB.db.goals.get(gId) : null; openModal(g ? 'Edit Goal' : 'Add Goal', `<form id="goal-ed-form" data-ex-id="${el.getAttribute('data-ex-id')}" data-goal-id="${g?.id || ''}"><div class="form-group"><label class="form-label">Metric</label><select name="metricType" class="select">${['Max Weight', 'Est 1RM', 'Workout Volume', 'Max Reps', 'Max Hold', 'Max Custom Measure'].map((m) => `<option ${g?.metricType === m ? 'selected' : ''}>${m}</option>`).join('')}</select></div><div class="form-group"><label class="form-label">Target Value</label><input type="number" step="0.5" name="targetValue" class="input mono" value="${g?.targetValue ?? ''}" required /></div><div class="form-grid-2"><div class="form-group"><label class="form-label">Start</label><input type="date" name="startDate" class="input mono" value="${g?.startDate || global.DB.todayISO()}" /></div><div class="form-group"><label class="form-label">Target Date</label><input type="date" name="endDate" class="input mono" value="${g?.endDate || ''}" /></div></div></form>`, `<button class="btn btn-primary" data-action="save-goal-form">Save</button>`); break; }
+      case 'save-goal-form': { const form = document.getElementById('goal-ed-form'), fd = new FormData(form); await global.DB.db.goals.put({ id: form.getAttribute('data-goal-id') || global.DB.uid('goal'), exerciseId: form.getAttribute('data-ex-id'), metricType: fd.get('metricType'), targetValue: Number(fd.get('targetValue')) || 0, startDate: fd.get('startDate') || null, endDate: fd.get('endDate') || null, achieved: false }); await global.DB.touchModified(); closeModal(); await renderAnalyticsView(); break; }
       case 'delete-goal': await global.DB.db.goals.delete(el.getAttribute('data-goal-id')); await global.DB.touchModified(); await renderAnalyticsView(); break;
       case 'open-tools-modal': openToolsModal(); break;
       case 'run-1rm-calc': { const rows = global.AnalyticsEngine.generateRepMaxTable(Number(document.getElementById('calc-w')?.value) || 0, Number(document.getElementById('calc-r')?.value) || 0); document.getElementById('calc-1rm-out').innerHTML = rows.length ? `<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px;">${rows.slice(0, 12).map((x) => `<div class="badge mono" style="justify-content:space-between;padding:5px 8px;"><span>${x.reps}RM</span><strong>${x.weight}kg</strong></div>`).join('')}</div>` : '<span class="text-xs muted">Enter values > 0</span>'; break; }
       case 'run-plate-calc': { const res = global.AnalyticsEngine.calculatePlates(Number(document.getElementById('plate-target')?.value) || 0, AppState.uiConfig.barbellWeight, AppState.uiConfig.plates); document.getElementById('calc-plate-out').innerHTML = res.perSide.length ? `<div class="text-sm"><strong>Per Side:</strong> ${res.perSide.map((p) => `<span class="badge mono" style="border-left:3px solid ${p.color}">${p.count}× ${p.weight}kg</span>`).join(' ')} ${res.remainder > 0 ? `<span class="text-xs muted">(Rem: ${res.remainder}kg)</span>` : ''}</div>` : '<span class="text-xs muted">At or below barbell weight.</span>'; break; }
 
-      // Body Metrics & Entries (Full CRUD + Same-Day Upsert + Undo Delete)
-      case 'reset-practical-body': if (!confirm('Switch to practical body measurements?')) return; await global.DB.resetBodyMetricsToPractical(); AppState.bodySelectedMetricId = 'bm_bw'; await renderBodyView(); toast('Updated'); break;
+      // Body Metrics
       case 'select-body-metric': if (e.target.closest('button')) return; AppState.bodySelectedMetricId = el.getAttribute('data-bm-id'); await renderBodyView(); break;
-      case 'open-body-log-modal': {
-        e.stopPropagation();
-        const m = await global.DB.db.bodyMetrics.get(el.getAttribute('data-bm-id'));
-        const blId = el.getAttribute('data-bl-id');
-        const existing = blId ? await global.DB.db.bodyLogs.get(blId) : null;
-        if (!m) return;
-        openModal(`${existing ? 'Edit' : 'Log'} ${m.name}`, `
-          <form id="bm-log-form" data-bm-id="${m.id}" data-bl-id="${existing?.id || ''}">
-            <div class="form-grid-2">
-              <div class="form-group"><label class="form-label">Value (${esc(m.unit)})</label><input type="number" step="0.1" name="value" class="input mono" value="${existing?.value ?? ''}" required /></div>
-              <div class="form-group"><label class="form-label">Date (updates if date exists)</label><input type="date" name="date" class="input mono" value="${existing?.date || global.DB.todayISO()}" /></div>
-            </div>
-          </form>
-        `, `<button class="btn btn-primary" data-action="save-body-log">Save</button>`);
-        break;
-      }
-      case 'save-body-log': {
-        const form = document.getElementById('bm-log-form'), fd = new FormData(form);
-        try {
-          await global.DB.upsertBodyLog(form.getAttribute('data-bm-id'), fd.get('date') || global.DB.todayISO(), fd.get('value'), form.getAttribute('data-bl-id') || null);
-          closeModal(); await renderBodyView(); toast('Measurement saved');
-        } catch (err) { toast(err.message); }
-        break;
-      }
-      case 'delete-body-log': {
-        const rec = await global.DB.deleteBodyLog(el.getAttribute('data-bl-id'));
-        await renderBodyView();
-        if (rec) toast('Entry deleted', 5500, async () => { await global.DB.db.bodyLogs.put(rec); await global.DB.touchModified(); await renderBodyView(); });
-        break;
-      }
-      case 'open-body-metric-editor': {
-        e.stopPropagation();
-        const m = el.getAttribute('data-bm-id') ? await global.DB.db.bodyMetrics.get(el.getAttribute('data-bm-id')) : null;
-        openModal(m ? 'Edit Metric' : 'New Metric', `<form id="bm-ed-form" data-bm-id="${m?.id || ''}"><div class="form-group"><label class="form-label">Name</label><input name="name" class="input" value="${esc(m?.name || '')}" /></div><div class="form-grid-2"><div class="form-group"><label class="form-label">Unit</label><input name="unit" class="input" value="${esc(m?.unit || 'cm')}" /></div><div class="form-group"><label class="form-label">Group</label><input name="group" class="input" value="${esc(m?.group || 'Measurements')}" /></div></div><div class="form-grid-2"><div class="form-group"><label class="form-label">Goal Direction</label><select name="goalDirection" class="select"><option value="increase" ${m?.goalDirection === 'increase' ? 'selected' : ''}>Increase</option><option value="decrease" ${m?.goalDirection === 'decrease' ? 'selected' : ''}>Decrease</option><option value="specific" ${m?.goalDirection === 'specific' ? 'selected' : ''}>Specific</option></select></div><div class="form-group"><label class="form-label">Goal Value</label><input type="number" step="0.1" name="goalValue" class="input mono" value="${m?.goalValue ?? ''}" /></div></div></form>`, `${m ? `<button class="btn btn-danger" style="margin-right:auto;" data-action="delete-body-metric" data-bm-id="${m.id}">Delete</button>` : ''}<button class="btn btn-primary" data-action="save-body-metric">Save</button>`);
-        break;
-      }
+      case 'open-body-log-modal': { e.stopPropagation(); const m = await global.DB.db.bodyMetrics.get(el.getAttribute('data-bm-id')), blId = el.getAttribute('data-bl-id'), ex = blId ? await global.DB.db.bodyLogs.get(blId) : null; if (!m) return; openModal(`${ex ? 'Edit' : 'Log'} ${m.name}`, `<form id="bm-log-form" data-bm-id="${m.id}" data-bl-id="${ex?.id || ''}"><div class="form-grid-2"><div class="form-group"><label class="form-label">Value (${esc(m.unit)})</label><input type="number" step="0.1" name="value" class="input mono" value="${ex?.value ?? ''}" required /></div><div class="form-group"><label class="form-label">Date</label><input type="date" name="date" class="input mono" value="${ex?.date || global.DB.todayISO()}" /></div></div></form>`, `<button class="btn btn-primary" data-action="save-body-log">Save</button>`); break; }
+      case 'save-body-log': { const form = document.getElementById('bm-log-form'), fd = new FormData(form); try { await global.DB.upsertBodyLog(form.getAttribute('data-bm-id'), fd.get('date') || global.DB.todayISO(), fd.get('value'), form.getAttribute('data-bl-id') || null); closeModal(); await renderBodyView(); toast('Saved'); } catch (err) { toast(err.message); } break; }
+      case 'delete-body-log': { const rec = await global.DB.deleteBodyLog(el.getAttribute('data-bl-id')); await renderBodyView(); if (rec) toast('Deleted', 5500, async () => { await global.DB.db.bodyLogs.put(rec); await global.DB.touchModified(); await renderBodyView(); }); break; }
+      case 'open-body-metric-editor': { e.stopPropagation(); const m = el.getAttribute('data-bm-id') ? await global.DB.db.bodyMetrics.get(el.getAttribute('data-bm-id')) : null; openModal(m ? 'Edit Metric' : 'New Metric', `<form id="bm-ed-form" data-bm-id="${m?.id || ''}"><div class="form-group"><label class="form-label">Name</label><input name="name" class="input" value="${esc(m?.name || '')}" /></div><div class="form-grid-2"><div class="form-group"><label class="form-label">Unit</label><input name="unit" class="input" value="${esc(m?.unit || 'cm')}" /></div><div class="form-group"><label class="form-label">Group</label><input name="group" class="input" value="${esc(m?.group || 'Measurements')}" /></div></div><div class="form-grid-2"><div class="form-group"><label class="form-label">Goal Direction</label><select name="goalDirection" class="select"><option value="increase" ${m?.goalDirection === 'increase' ? 'selected' : ''}>Increase</option><option value="decrease" ${m?.goalDirection === 'decrease' ? 'selected' : ''}>Decrease</option><option value="specific" ${m?.goalDirection === 'specific' ? 'selected' : ''}>Specific</option></select></div><div class="form-group"><label class="form-label">Goal Value</label><input type="number" step="0.1" name="goalValue" class="input mono" value="${m?.goalValue ?? ''}" /></div></div></form>`, `${m ? `<button class="btn btn-danger" style="margin-right:auto;" data-action="delete-body-metric" data-bm-id="${m.id}">Delete</button>` : ''}<button class="btn btn-primary" data-action="save-body-metric">Save</button>`); break; }
       case 'save-body-metric': { const form = document.getElementById('bm-ed-form'), fd = new FormData(form), gv = fd.get('goalValue'); await global.DB.db.bodyMetrics.put({ id: form.getAttribute('data-bm-id') || global.DB.uid('bm'), name: fd.get('name').trim() || 'Metric', unit: fd.get('unit').trim(), group: fd.get('group').trim() || 'Measurements', goalDirection: fd.get('goalDirection') || 'increase', goalValue: gv === '' ? null : Number(gv), sortOrder: 99 }); await global.DB.touchModified(); closeModal(); await renderBodyView(); break; }
       case 'delete-body-metric': await global.DB.db.bodyMetrics.delete(el.getAttribute('data-bm-id')); await global.DB.touchModified(); closeModal(); await renderBodyView(); break;
 
-      // AI Hub: Extraction Matrix + Patch + Snapshot Management
-      case 'ext-preset': {
-        const days = Number(el.getAttribute('data-days')) || 30;
-        AppState.extractTo = global.DB.todayISO();
-        AppState.extractFrom = shiftDate(AppState.extractTo, -days);
-        document.getElementById('ext-from').value = AppState.extractFrom;
-        document.getElementById('ext-to').value = AppState.extractTo;
-        await handleAction('run-data-extract', el, e);
-        break;
-      }
-      case 'run-data-extract': {
-        AppState.extractFrom = document.getElementById('ext-from')?.value || '';
-        AppState.extractTo = document.getElementById('ext-to')?.value || '';
-        AppState.lastExtract = await global.AIBridge.extractData({ fromDate: AppState.extractFrom, toDate: AppState.extractTo, includeSessions: true, includeSets: true, includeBody: true, includeGoals: true });
-        const slot = document.getElementById('ext-output-slot');
-        if (slot) slot.innerHTML = renderExtractOutputHTML(AppState.lastExtract);
-        toast(`Extracted ${AppState.lastExtract.tableRows.length} rows`);
-        break;
-      }
+      // AI Hub
+      case 'ai-copy-manual': await copyText(await global.AIBridge.buildSystemManual()); break;
+      case 'ext-preset': { const days = Number(el.getAttribute('data-days')) || 30; AppState.extractTo = global.DB.todayISO(); AppState.extractFrom = shiftDate(AppState.extractTo, -days); document.getElementById('ext-from').value = AppState.extractFrom; document.getElementById('ext-to').value = AppState.extractTo; await handleAction('run-data-extract', el, e); break; }
+      case 'run-data-extract': { AppState.extractFrom = document.getElementById('ext-from')?.value || ''; AppState.extractTo = document.getElementById('ext-to')?.value || ''; AppState.lastExtract = await global.AIBridge.extractData({ fromDate: AppState.extractFrom, toDate: AppState.extractTo, includeSessions: true, includeSets: true, includeBody: true, includeGoals: true }); const slot = document.getElementById('ext-output-slot'); if (slot) slot.innerHTML = renderExtractOutputHTML(AppState.lastExtract); toast(`Extracted ${AppState.lastExtract.tableRows.length} rows`); break; }
       case 'copy-ext-ai': if (AppState.lastExtract) await copyText(AppState.lastExtract.aiPrompt); break;
       case 'copy-ext-md': if (AppState.lastExtract) await copyText(AppState.lastExtract.markdown); break;
       case 'dl-ext-csv': if (AppState.lastExtract) downloadFile(`KineticOS_Extract_${AppState.extractFrom}_${AppState.extractTo}.csv`, AppState.lastExtract.csv, 'text/csv'); break;
@@ -2473,8 +2396,7 @@
       case 'ai-preview-patch': {
         const box = document.getElementById('ai-patch-preview-box'), applyBtn = document.getElementById('btn-ai-apply-patch');
         try {
-          const patch = global.AIBridge.parsePatchInput(document.getElementById('ai-patch-input').value);
-          const diff = global.AIBridge.previewPatch(patch);
+          const patch = global.AIBridge.parsePatchInput(document.getElementById('ai-patch-input').value), diff = global.AIBridge.previewPatch(patch);
           AppState.pendingPatch = patch;
           box.innerHTML = `<div class="badge badge-success" style="margin-bottom:8px;">Valid Patch · ${diff.length} ops</div>${patch.summary ? `<div class="text-sm" style="margin-bottom:6px;">${esc(patch.summary)}</div>` : ''}${diff.map((d) => `<div class="text-xs mono" style="padding:3px 0;color:${d.isDelete ? 'var(--danger)' : 'var(--text-primary)'};">${d.isDelete ? '🗑️' : '✨'} ${esc(d.description)}</div>`).join('')}`;
           applyBtn.classList.remove('hidden');
@@ -2483,75 +2405,32 @@
       }
       case 'ai-apply-patch': { if (!AppState.pendingPatch) return; const res = await global.AIBridge.applyPatch(AppState.pendingPatch); AppState.pendingPatch = null; applyUIConfig(await global.DB.getUIConfig()); toast(`Applied ${res.appliedCount} changes`); await renderAIView(); break; }
       case 'restore-snapshot': if (!confirm('Restore this snapshot?')) return; await global.DB.restoreSnapshot(el.getAttribute('data-snap-id')); applyUIConfig(await global.DB.getUIConfig()); toast('Snapshot restored'); await renderAIView(); break;
-      case 'delete-snapshot': await global.DB.deleteSnapshot(el.getAttribute('data-snap-id')); await renderAIView(); toast('Snapshot deleted'); break;
-      case 'clear-all-snapshots': if (!confirm('Delete all safety snapshots?')) return; await global.DB.clearSnapshots(); await renderAIView(); toast('Snapshots cleared'); break;
-      case 'rename-snapshot': { const id = el.getAttribute('data-snap-id'), s = await global.DB.db.snapshots.get(id); const lbl = prompt('New snapshot name:', s?.label || ''); if (lbl) { await global.DB.renameSnapshot(id, lbl.trim()); await renderAIView(); } break; }
+      case 'delete-snapshot': await global.DB.deleteSnapshot(el.getAttribute('data-snap-id')); await renderAIView(); break;
+      case 'clear-all-snapshots': if (!confirm('Delete all safety snapshots?')) return; await global.DB.clearSnapshots(); await renderAIView(); break;
+      case 'rename-snapshot': { const id = el.getAttribute('data-snap-id'), s = await global.DB.db.snapshots.get(id), lbl = prompt('Snapshot name:', s?.label || ''); if (lbl) { await global.DB.renameSnapshot(id, lbl.trim()); await renderAIView(); } break; }
       case 'download-snapshot': { const s = await global.DB.db.snapshots.get(el.getAttribute('data-snap-id')); if (s) downloadFile(`Snapshot_${s.id}.json`, JSON.stringify(s.data, null, 2)); break; }
 
-      // Settings, Sync, Import/Export, Bands, Tags, Barbell & Plates
+      // Settings, Sync, Import/Export, Bands, Tags, Plates
       case 'trigger-sync': { const cfg = global.SyncEngine.getConfig(); if (!cfg.enabled || !cfg.token) { await switchView('settings'); toast('Configure GitHub Token in Settings'); } else { const r = await global.SyncEngine.pullIfNewer(false); updateConnectionSubtitle(); toast(r.error ? r.error : `Synced (${r.direction || 'OK'})`, 4000); if (AppState.view === 'settings') await renderSettingsView(); } break; }
-      case 'save-sync-config': { global.SyncEngine.saveConfig({ token: (document.getElementById('sync-token-input')?.value || '').trim(), gistId: (document.getElementById('sync-gist-input')?.value || '').trim(), enabled: Boolean(document.getElementById('sync-enabled-toggle')?.checked), lastError: '' }); const res = await global.SyncEngine.pullIfNewer(false); updateConnectionSubtitle(); await renderSettingsView(); toast(res.error ? `Error: ${res.error}` : `Sync Connected!`, 4500); break; }
+      case 'save-sync-config': { global.SyncEngine.saveConfig({ token: (document.getElementById('sync-token-input')?.value || '').trim(), gistId: (document.getElementById('sync-gist-input')?.value || '').trim(), enabled: Boolean(document.getElementById('sync-enabled-toggle')?.checked), lastError: '' }); const res = await global.SyncEngine.pullIfNewer(false); updateConnectionSubtitle(); await renderSettingsView(); toast(res.error ? `Error: ${res.error}` : 'Sync Connected!', 4500); break; }
       case 'force-pull-sync': { const res = await global.SyncEngine.pullIfNewer(true); await renderSettingsView(); if (res.updated) { applyUIConfig(await global.DB.getUIConfig()); toast('Pulled latest remote database'); } else toast(res.error || 'Already up to date', 4000); break; }
       case 'open-import-modal': openImportModal(); break;
-      case 'run-file-import': {
-        const file = document.getElementById('modal-import-file')?.files?.[0];
-        if (!file) { toast('Choose a file first'); return; }
-        try {
-          const text = await file.text();
-          if (file.name.toLowerCase().endsWith('.csv')) toast(`Imported ${await global.DB.importFitNotesCSV(text)} sets`);
-          else { await global.DB.importAllJSON(JSON.parse(text), true); await global.DB.migrateRoutinesToTwoLevel(); applyUIConfig(await global.DB.getUIConfig()); toast('Backup restored'); }
-          closeModal(); await switchView('log');
-        } catch (err) { toast(`Import failed: ${err.message}`, 4500); }
-        break;
-      }
-      case 'run-paste-import': {
-        const text = (document.getElementById('modal-import-paste')?.value || '').trim();
-        if (!text) return;
-        try { await global.DB.importAllJSON(JSON.parse(text), true); await global.DB.migrateRoutinesToTwoLevel(); applyUIConfig(await global.DB.getUIConfig()); closeModal(); await switchView('log'); toast('Backup restored'); }
-        catch (err) { toast(`Invalid JSON: ${err.message}`, 4500); }
-        break;
-      }
+      case 'run-file-import': { const file = document.getElementById('modal-import-file')?.files?.[0]; if (!file) { toast('Choose a file'); return; } try { const text = await file.text(); if (file.name.toLowerCase().endsWith('.csv')) toast(`Imported ${await global.DB.importFitNotesCSV(text)} sets`); else { await global.DB.importAllJSON(JSON.parse(text), true); await global.DB.migrateRoutinesToTwoLevel(); applyUIConfig(await global.DB.getUIConfig()); toast('Backup restored'); } closeModal(); await switchView('log'); } catch (err) { toast(`Import failed: ${err.message}`, 4500); } break; }
+      case 'run-paste-import': { const text = (document.getElementById('modal-import-paste')?.value || '').trim(); if (!text) return; try { await global.DB.importAllJSON(JSON.parse(text), true); await global.DB.migrateRoutinesToTwoLevel(); applyUIConfig(await global.DB.getUIConfig()); closeModal(); await switchView('log'); toast('Backup restored'); } catch (err) { toast(`Invalid JSON: ${err.message}`, 4500); } break; }
       case 'save-ui-customizer': {
         const cur = await global.DB.getUIConfig();
-        const patch = { appName: (document.getElementById('ui-app-name')?.value || 'KineticOS').trim(), accentColor: document.getElementById('ui-accent-color')?.value || '#14B8A6', density: document.getElementById('ui-density')?.value || 'comfortable', anchorMode: document.getElementById('ui-anchor-mode')?.value || 'card' };
+        const patch = { appName: (document.getElementById('ui-app-name')?.value || 'KineticOS').trim(), accentColor: document.getElementById('ui-accent-color')?.value || '#14B8A6', density: document.getElementById('ui-density')?.value || 'comfortable', anchorMode: document.getElementById('ui-anchor-mode')?.value || 'card', progressSubtabs: {} };
         document.querySelectorAll('[data-ui-bool]').forEach((cb) => { patch[cb.getAttribute('data-ui-bool')] = cb.checked; });
+        document.querySelectorAll('[data-psub-vis]').forEach((cb) => { patch.progressSubtabs[cb.getAttribute('data-psub-vis')] = cb.checked; });
         patch.navTabs = (cur.navTabs || []).map((t, idx) => ({ ...t, visible: t.id === 'settings' ? true : Boolean(document.querySelector(`[data-tab-vis="${idx}"]`)?.checked), label: (document.querySelector(`[data-tab-lbl="${idx}"]`)?.value || t.label).trim() }));
         applyUIConfig(await global.DB.saveUIConfig(patch)); toast('UI updated'); break;
       }
-      case 'open-barbell-editor': {
-        const cfg = await global.DB.getUIConfig();
-        openModal('Barbell & Plate Inventory', `
-          <form id="barbell-ed-form">
-            <div class="form-group"><label class="form-label">Barbell Weight (${cfg.weightUnit})</label><input type="number" step="0.5" name="barbellWeight" class="input mono" value="${cfg.barbellWeight}" /></div>
-            <div class="form-group"><label class="form-label">Plates (Format: weight:count, one per line)</label><textarea name="platesText" class="textarea mono text-xs">${(cfg.plates || []).map((p) => `${p.weight}:${p.count}`).join('\n')}</textarea></div>
-          </form>
-        `, `<button class="btn btn-primary" data-action="save-barbell-form">Save</button>`);
-        break;
-      }
-      case 'save-barbell-form': {
-        const fd = new FormData(document.getElementById('barbell-ed-form'));
-        const colors = ['#EF4444', '#3B82F6', '#F59E0B', '#22C55E', '#E2E8F0', '#94A3B8', '#64748B'];
-        const plates = (fd.get('platesText') || '').split('\n').map((l) => l.trim()).filter(Boolean).map((l, i) => {
-          const [w, c] = l.split(':');
-          return { weight: Number(w) || 5, count: Number(c) || 2, color: colors[i % colors.length] };
-        });
-        applyUIConfig(await global.DB.saveUIConfig({ barbellWeight: Number(fd.get('barbellWeight')) || 20, plates }));
-        closeModal(); await renderSettingsView(); toast('Barbell & plates saved'); break;
-      }
-      case 'open-band-editor': {
-        const bId = el.getAttribute('data-band-id');
-        const b = bId ? await global.DB.db.bands.get(bId) : null;
-        openModal(b ? 'Edit Band' : 'Add Resistance Band', `<form id="band-ed-form" data-band-id="${b?.id || ''}"><div class="form-group"><label class="form-label">Band Name</label><input name="name" class="input" value="${esc(b?.name || '')}" placeholder="Green (Heavy)" /></div><div class="form-grid-2"><div class="form-group"><label class="form-label">kg Estimate</label><input type="number" name="kgEstimate" class="input mono" value="${b?.kgEstimate ?? 20}" /></div><div class="form-group"><label class="form-label">Colour</label><input type="color" name="color" class="input" style="height:40px;" value="${b?.color || '#22C55E'}" /></div></div></form>`, `<button class="btn btn-primary" data-action="save-band-form">Save Band</button>`);
-        break;
-      }
+      case 'open-barbell-editor': { const cfg = await global.DB.getUIConfig(); openModal('Barbell & Plate Inventory', `<form id="barbell-ed-form"><div class="form-group"><label class="form-label">Barbell Weight (${cfg.weightUnit})</label><input type="number" step="0.5" name="barbellWeight" class="input mono" value="${cfg.barbellWeight}" /></div><div class="form-group"><label class="form-label">Plates (weight:count per line)</label><textarea name="platesText" class="textarea mono text-xs">${(cfg.plates || []).map((p) => `${p.weight}:${p.count}`).join('\n')}</textarea></div></form>`, `<button class="btn btn-primary" data-action="save-barbell-form">Save</button>`); break; }
+      case 'save-barbell-form': { const fd = new FormData(document.getElementById('barbell-ed-form')), colors = ['#EF4444', '#3B82F6', '#F59E0B', '#22C55E', '#E2E8F0', '#94A3B8', '#64748B']; const plates = (fd.get('platesText') || '').split('\n').map((l) => l.trim()).filter(Boolean).map((l, i) => { const [w, c] = l.split(':'); return { weight: Number(w) || 5, count: Number(c) || 2, color: colors[i % colors.length] }; }); applyUIConfig(await global.DB.saveUIConfig({ barbellWeight: Number(fd.get('barbellWeight')) || 20, plates })); closeModal(); await renderSettingsView(); toast('Saved'); break; }
+      case 'open-band-editor': { const bId = el.getAttribute('data-band-id'), b = bId ? await global.DB.db.bands.get(bId) : null; openModal(b ? 'Edit Band' : 'Add Band', `<form id="band-ed-form" data-band-id="${b?.id || ''}"><div class="form-group"><label class="form-label">Name</label><input name="name" class="input" value="${esc(b?.name || '')}" /></div><div class="form-grid-2"><div class="form-group"><label class="form-label">kg Estimate</label><input type="number" name="kgEstimate" class="input mono" value="${b?.kgEstimate ?? 20}" /></div><div class="form-group"><label class="form-label">Colour</label><input type="color" name="color" class="input" style="height:40px;" value="${b?.color || '#22C55E'}" /></div></div></form>`, `<button class="btn btn-primary" data-action="save-band-form">Save</button>`); break; }
       case 'save-band-form': { const form = document.getElementById('band-ed-form'), fd = new FormData(form); await global.DB.db.bands.put({ id: form.getAttribute('data-band-id') || global.DB.uid('band'), name: (fd.get('name') || 'Band').trim(), kgEstimate: Number(fd.get('kgEstimate')) || 10, color: fd.get('color') || '#14B8A6', sortOrder: 99 }); await global.DB.touchModified(); closeModal(); await renderSettingsView(); break; }
       case 'delete-band': await global.DB.db.bands.delete(el.getAttribute('data-band-id')); await global.DB.touchModified(); await renderSettingsView(); break;
-      case 'open-qtag-editor': {
-        const qtId = el.getAttribute('data-qt-id');
-        const qt = qtId ? await global.DB.db.qualityTags.get(qtId) : null;
-        openModal(qt ? 'Edit Quality Tag' : 'Add Quality Tag', `<input id="qtag-label-in" data-qt-id="${qt?.id || ''}" class="input" value="${esc(qt?.label || '')}" placeholder="e.g. Rib Flare" />`, `<button class="btn btn-primary" data-action="save-qtag-form">Save</button>`);
-        break;
-      }
+      case 'open-qtag-editor': { const qtId = el.getAttribute('data-qt-id'), qt = qtId ? await global.DB.db.qualityTags.get(qtId) : null; openModal(qt ? 'Edit Tag' : 'Add Tag', `<form><input id="qtag-label-in" data-qt-id="${qt?.id || ''}" class="input" value="${esc(qt?.label || '')}" /></form>`, `<button class="btn btn-primary" data-action="save-qtag-form">Save</button>`); break; }
       case 'save-qtag-form': { const inp = document.getElementById('qtag-label-in'), lbl = (inp?.value || '').trim(); if (!lbl) return; await global.DB.db.qualityTags.put({ id: inp.getAttribute('data-qt-id') || global.DB.uid('qt'), label: lbl, tone: 'teal', sortOrder: 99 }); await global.DB.touchModified(); closeModal(); await renderSettingsView(); break; }
       case 'delete-qtag': await global.DB.db.qualityTags.delete(el.getAttribute('data-qt-id')); await global.DB.touchModified(); await renderSettingsView(); break;
       case 'export-json-backup': downloadFile(`KineticOS_Backup_${global.DB.todayISO()}.json`, JSON.stringify(await global.DB.exportAllJSON(true), null, 2)); toast('Backup exported'); break;
@@ -2563,6 +2442,16 @@
   // BOOTSTRAP & GLOBAL LISTENERS
   // ==========================================================================
   function bindGlobalListeners() {
+    // Global Form Submit Interceptor (FIXES Android keyboard OK/Enter reloading to Log!)
+    document.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const modal = e.target.closest('#modal-dialog');
+      if (modal) {
+        const saveBtn = modal.querySelector('.modal-footer .btn-primary');
+        if (saveBtn) saveBtn.click();
+      }
+    });
+
     document.addEventListener('click', (e) => {
       const actionEl = e.target.closest('[data-action]');
       if (actionEl) { handleAction(actionEl.getAttribute('data-action'), actionEl, e); return; }
@@ -2607,12 +2496,10 @@
       }
     });
 
-    // Live Focus Mode inline field edits (auto-save to IndexedDB without re-rendering cursor away)
     document.addEventListener('change', async (e) => {
       const inlineField = e.target.getAttribute?.('data-inline-field');
       if (inlineField) {
-        const sId = e.target.getAttribute('data-set-id');
-        const s = await global.DB.db.sets.get(sId);
+        const s = await global.DB.db.sets.get(e.target.getAttribute('data-set-id'));
         if (s) {
           const val = e.target.value;
           s[inlineField] = inlineField === 'bandId' ? (val || null) : (val === '' ? null : Number(val));
@@ -2647,7 +2534,7 @@
     window.addEventListener('kineticos:synced', async () => {
       await global.DB.migrateRoutinesToTwoLevel();
       applyUIConfig(await global.DB.getUIConfig());
-      await switchView(AppState.view);
+      await switchView(AppState.view, false);
       toast('Synced latest data from other device');
     });
   }
@@ -2658,10 +2545,12 @@
     }
     const cfg = await global.DB.init();
     AppState.currentDate = global.DB.todayISO();
+    restoreActiveWorkout();
     applyUIConfig(cfg);
     bindGlobalListeners();
+    initBackGestureStack();
     global.SyncEngine.initAutoSync();
-    await switchView('log');
+    await switchView('log', false);
   }
 
   document.addEventListener('DOMContentLoaded', boot);

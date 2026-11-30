@@ -84,6 +84,14 @@
     autoSelectNextSet: true,
     workoutTimerAutoStart: false,
     prPrecedence: true,
+    showPhasesSubtab: true,
+    progressSubtabs: {
+      'calendar-view': true,
+      'graphs-view': true,
+      'prs-view': true,
+      'breakdown-view': true,
+      'symmetry-view': true
+    },
     setFields: {
       setType: true,
       rir: true,
@@ -97,7 +105,7 @@
       { id: 'routines', label: 'Routines', icon: 'layers', visible: true },
       { id: 'atlas', label: 'Atlas', icon: 'accessibility', visible: true },
       { id: 'analytics', label: 'Progress', icon: 'trending-up', visible: true },
-      { id: 'body', label: 'Body/ROM', icon: 'ruler', visible: true },
+      { id: 'body', label: 'Body', icon: 'ruler', visible: true },
       { id: 'ai', label: 'AI Hub', icon: 'sparkles', visible: true },
       { id: 'settings', label: 'Settings', icon: 'sliders', visible: true }
     ]
@@ -140,7 +148,8 @@
     defaultRestSec: 60,
     unilateralMode: 'bilateral', // 'bilateral' | 'split_lr' | 'linked'
     linkGroupId: null,
-    tracking: { weight: true, reps: true, band: false, distance: false, time: false, hold: false, breaths: false, rir: false },
+    tracking: { weight: true, reps: true, band: false, distance: false, time: false, durationMin: false, hold: false, breaths: false, rir: false, rpe: false, custom: false },
+    customUnit: 'cm',
     timerPreset: null,
     primaryMuscles: [],
     secondaryMuscles: [],
@@ -957,6 +966,7 @@
       );
     }
     await migrateRoutinesToTwoLevel();
+    await runV4Migrations();
     return getUIConfig();
   }
 
@@ -1044,6 +1054,114 @@
     await db.snapshots.update(id, { label });
   }
 
+
+
+  const SEED_ATHLETIC_DRILLS_V4 = [
+    makeEx({
+      id: 'ex_vb_approach', name: 'Full Approach Jumps', categoryId: 'cat_sport',
+      defaultRestSec: 90,
+      tracking: { weight: false, reps: true, band: false, distance: false, time: false, durationMin: false, hold: false, breaths: false, rir: false, rpe: true, custom: true },
+      customUnit: 'cm',
+      primaryMuscles: ['quads', 'glute_max', 'gastrocnemius', 'achilles_tendon'],
+      secondaryMuscles: ['patellar_tendon', 'soleus', 'hamstrings'],
+      dossier: { target: '5 sets x 3-5 jumps | Log touch height (cm)', setup: 'Full 3-4 step volleyball approach.', execution: 'Engage right arch on penultimate step; drive evenly through both feet.', why: 'Develops maximal vertical jump power and bilateral takeoff.', whyNot: '', mistake: 'Braking exclusively on the left leg.' }
+    }),
+    makeEx({
+      id: 'ex_vb_block', name: 'Block Jumps', categoryId: 'cat_sport',
+      defaultRestSec: 60,
+      tracking: { weight: false, reps: true, band: false, distance: false, time: false, durationMin: false, hold: false, breaths: false, rir: false, rpe: true, custom: false },
+      primaryMuscles: ['quads', 'gastrocnemius', 'patellar_tendon', 'achilles_tendon'],
+      secondaryMuscles: ['glute_max', 'serratus_anterior'],
+      dossier: { target: '5x10 reps | Crisp landings', setup: 'At net or wall, feet shoulder-width.', execution: 'Countermovement jump straight up with hands pressing over net; land soft 50/50.', why: 'Builds repeat jump stamina and symmetrical landing mechanics.', whyNot: '', mistake: 'Drifting sideways or collapsing the right knee on landing.' }
+    }),
+    makeEx({
+      id: 'ex_vb_shadow', name: 'Shadow Spikes (Arm Swing Drills)', categoryId: 'cat_sport',
+      defaultRestSec: 45,
+      tracking: { weight: false, reps: true, band: false, distance: false, time: false, durationMin: false, hold: false, breaths: false, rir: false, rpe: true, custom: false },
+      primaryMuscles: ['obliques', 'infraspinatus', 'teres_minor', 'rotator_cuff_tendon'],
+      secondaryMuscles: ['serratus_anterior', 'lats', 'deltoid_ant'],
+      dossier: { target: '40 reps (e.g. 4x10) | Focus on hip-torso separation', setup: 'Complete band cuff primers first.', execution: 'Drive right hip forward while torso lags, scoop right scapula upward, whip arm across toward left hip.', why: 'Grooves clean high-speed spiking mechanics without jump fatigue.', whyNot: '', mistake: 'Muscling the swing with the shoulder alone.' }
+    })
+  ];
+
+  async function runV4Migrations() {
+    const done = await db.meta.get('migrated_v4');
+    if (done) return;
+
+    // 1. Clean unmeasurable ROM metrics (keep any that already have user logs)
+    const oldRomIds = ['bm_reach', 'bm_r_thoracic', 'bm_l_thoracic', 'bm_l_hip_ir', 'bm_r_hip_ir', 'bm_sh_diff'];
+    for (const id of oldRomIds) {
+      const logCount = await db.bodyLogs.where('metricId').equals(id).count();
+      if (logCount === 0) {
+        await db.bodyMetrics.delete(id);
+      }
+    }
+    // Ensure practical body metrics exist
+    const existingBmIds = new Set((await db.bodyMetrics.toArray()).map((m) => m.id));
+    for (const m of SEED_BODY_METRICS) {
+      if (!existingBmIds.has(m.id)) await db.bodyMetrics.put(m);
+    }
+
+    // 2. Rename Body/ROM tab -> Body & ensure progressSubtabs in uiConfig
+    const cfgRec = await db.meta.get('uiConfig');
+    if (cfgRec && cfgRec.value) {
+      const cfg = { ...DEFAULT_UI_CONFIG, ...cfgRec.value };
+      cfg.navTabs = (cfg.navTabs || DEFAULT_UI_CONFIG.navTabs).map((t) =>
+        t.id === 'body' && t.label === 'Body/ROM' ? { ...t, label: 'Body' } : t
+      );
+      cfg.progressSubtabs = { ...DEFAULT_UI_CONFIG.progressSubtabs, ...(cfg.progressSubtabs || {}) };
+      if (cfg.showPhasesSubtab === undefined) cfg.showPhasesSubtab = true;
+      await db.meta.put({ key: 'uiConfig', value: cfg });
+    }
+
+    // 3. Upgrade Volleyball Match exercise to use Duration (min) + RPE
+    const vbMatch = await db.exercises.get('ex_s1');
+    if (vbMatch && vbMatch.tracking) {
+      vbMatch.tracking.durationMin = true;
+      vbMatch.tracking.rpe = true;
+      vbMatch.tracking.time = false;
+      vbMatch.tracking.rir = false;
+      await db.exercises.put(vbMatch);
+    }
+
+    // 4. Seed Volleyball/Athletic drills if not present
+    for (const drill of SEED_ATHLETIC_DRILLS_V4) {
+      const ex = await db.exercises.get(drill.id);
+      if (!ex) await db.exercises.put(drill);
+    }
+
+    await db.meta.put({ key: 'migrated_v4', value: true });
+  }
+
+  async function deleteExerciseClean(exId) {
+    await db.exercises.delete(exId);
+    // Clean from all routines (2-level)
+    const routines = await db.routines.toArray();
+    for (const r of routines) {
+      let changed = false;
+      if (Array.isArray(r.days)) {
+        for (const d of r.days) {
+          const origLen = (d.items || []).length;
+          d.items = (d.items || []).filter((it) => it.exerciseId !== exId);
+          if (d.items.length !== origLen) changed = true;
+        }
+      }
+      if (changed) await db.routines.put(r);
+    }
+    // Clean from workouts exerciseOrder & supersets
+    const workouts = await db.workouts.toArray();
+    for (const w of workouts) {
+      if ((w.exerciseOrder || []).includes(exId)) {
+        w.exerciseOrder = w.exerciseOrder.filter((id) => id !== exId);
+        if (w.supersets && w.supersets[exId]) delete w.supersets[exId];
+        await db.workouts.put(w);
+      }
+    }
+    // Clean orphaned goals
+    const goals = await db.goals.where('exerciseId').equals(exId).toArray();
+    if (goals.length) await db.goals.bulkDelete(goals.map((g) => g.id));
+    await touchModified();
+  }
 
   async function touchModified() {
     const now = Date.now();
@@ -1302,6 +1420,7 @@
     deleteSnapshot,
     clearSnapshots,
     renameSnapshot,
-    migrateRoutinesToTwoLevel
+    migrateRoutinesToTwoLevel,
+    deleteExerciseClean
   };
 })(window);

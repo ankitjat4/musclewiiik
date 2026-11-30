@@ -1,4 +1,4 @@
-const CACHE_NAME = 'kineticos-v3.0.0';
+const CACHE_NAME = 'kineticos-v4.0.0';
 const LOCAL_ASSETS = [
   './',
   './index.html',

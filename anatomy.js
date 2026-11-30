@@ -1,4 +1,4 @@
-/* =========================================================================
+/* ==========================================================================
    KineticOS — Interactive Anatomical Atlas v2
    75+ Structures across 5 Layers: Skeleton | Superficial | Deep | Tendons & Ligaments | Nerves
    Organic Contoured SVG + Touch Pan / Pinch-Zoom / Wheel Zoom + Region Camera
@@ -560,15 +560,33 @@
     const panel = document.getElementById('atlas-detail-panel');
     if (!panel) return;
 
-    const [exercises, categories] = await Promise.all([
+    const [exercises, categories, allSets] = await Promise.all([
       global.DB.db.exercises.toArray(),
-      global.DB.db.categories.toArray()
+      global.DB.db.categories.toArray(),
+      global.DB.db.sets.toArray()
     ]);
     const catMap = Object.fromEntries(categories.map((c) => [c.id, c]));
 
     const primaryEx = exercises.filter((e) => (e.primaryMuscles || []).includes(st.id));
     const secondaryEx = exercises.filter((e) => (e.secondaryMuscles || []).includes(st.id));
-    const recentVol = state.volumeByStruct[st.id] || 0;
+    const primaryIds = new Set(primaryEx.map((e) => e.id));
+    const secondaryIds = new Set(secondaryEx.map((e) => e.id));
+
+    // Compute exact 7d load, 30d load, and last trained date for this structure
+    const d7 = new Date(); d7.setDate(d7.getDate() - 7);
+    const d30 = new Date(); d30.setDate(d30.getDate() - 30);
+    const iso7 = d7.toISOString().slice(0, 10);
+    const iso30 = d30.toISOString().slice(0, 10);
+
+    let sets7 = 0, sets30 = 0, lastDate = null;
+    for (const s of allSets) {
+      if (s.setType === 'W') continue;
+      const w = primaryIds.has(s.exerciseId) ? 1 : (secondaryIds.has(s.exerciseId) ? 0.5 : 0);
+      if (!w) continue;
+      if (!lastDate || s.date > lastDate) lastDate = s.date;
+      if (s.date >= iso7) sets7 += w;
+      if (s.date >= iso30) sets30 += w;
+    }
 
     const renderExRow = (ex, role) => {
       const cat = catMap[ex.categoryId];
@@ -582,6 +600,9 @@
             <div class="text-xs muted" style="margin-top:2px;">${ex.dossier?.target || (cat ? cat.name : '')}</div>
           </div>
           <div style="display:flex;gap:4px;flex-shrink:0;">
+            <button class="icon-btn sm" data-action="jump-to-ex-graph" data-ex-id="${ex.id}" title="View Progress Graph">
+              <i data-lucide="trending-up"></i>
+            </button>
             <button class="btn btn-sm btn-secondary" data-action="quick-add-to-log" data-ex-id="${ex.id}" title="Add to Today's Log">+ Log</button>
             <button class="icon-btn sm danger" data-action="atlas-unassign" data-struct-id="${st.id}" data-ex-id="${ex.id}" data-role="${role}" title="Unlink from ${st.name}">
               <i data-lucide="unlink"></i>
@@ -603,16 +624,16 @@
       </div>
       <p class="text-sm muted" style="margin:0 0 12px;">${st.note}</p>
 
-      <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:14px;">
-        <div class="badge badge-info">Primary: ${primaryEx.length}</div>
-        <div class="badge">Secondary: ${secondaryEx.length}</div>
-        ${state.heatmapDays > 0 ? `<div class="badge badge-amber">${state.heatmapDays}d Load: ${recentVol} sets</div>` : ''}
+      <div class="atlas-load-strip">
+        <div class="atlas-load-box"><strong class="mono">${sets7}</strong><span class="text-xs muted">7d Sets</span></div>
+        <div class="atlas-load-box"><strong class="mono">${sets30}</strong><span class="text-xs muted">30d Sets</span></div>
+        <div class="atlas-load-box"><strong class="mono" style="font-size:11.5px;">${lastDate || 'Never'}</strong><span class="text-xs muted">Last Trained</span></div>
       </div>
 
-      <h4 class="form-label" style="margin-top:8px;">PRIMARY TARGET EXERCISES</h4>
+      <h4 class="form-label" style="margin-top:8px;">PRIMARY TARGET EXERCISES (${primaryEx.length})</h4>
       ${primaryEx.length ? primaryEx.map((e) => renderExRow(e, 'primary')).join('') : '<p class="text-xs muted">No primary exercises assigned yet.</p>'}
 
-      <h4 class="form-label" style="margin-top:14px;">SECONDARY / STABILIZER EXERCISES</h4>
+      <h4 class="form-label" style="margin-top:14px;">SECONDARY / STABILIZER EXERCISES (${secondaryEx.length})</h4>
       ${secondaryEx.length ? secondaryEx.map((e) => renderExRow(e, 'secondary')).join('') : '<p class="text-xs muted">No secondary exercises assigned yet.</p>'}
     `;
     if (global.lucide) global.lucide.createIcons();

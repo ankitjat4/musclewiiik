@@ -131,6 +131,9 @@
         if (s.holdSec) b.push(`${s.holdSec}s`);
         if (s.breaths) b.push(`${s.breaths}br`);
         if (s.distance) b.push(`${s.distance}m`);
+        if (s.durationMin) b.push(`${s.durationMin}min`);
+        if (s.customVal != null && s.customVal !== '') b.push(`${s.customVal}${exMap[g.exerciseId]?.customUnit || ''}`);
+        if (s.rpe != null && s.rpe !== '') b.push(`RPE${s.rpe}`);
         return b.join(' ') || '1';
       });
 
@@ -381,12 +384,49 @@
     return { appliedCount, snapshotId: snap.id };
   }
 
+
+  // Standalone System Manual for ANY brand-new AI chat (zero codebase knowledge needed)
+  async function buildSystemManual() {
+    const [categories, exercises, routines, bands, bodyMetrics, phases] = await Promise.all([
+      global.DB.db.categories.toArray(),
+      global.DB.db.exercises.toArray(),
+      global.DB.db.routines.toArray(),
+      global.DB.db.bands.toArray(),
+      global.DB.db.bodyMetrics.toArray(),
+      global.DB.db.phases.toArray()
+    ]);
+
+    const lookup = {
+      categories: categories.map((c) => ({ id: c.id, name: c.name })),
+      bands: bands.map((b) => ({ id: b.id, name: b.name, kgEstimate: b.kgEstimate })),
+      bodyMetrics: bodyMetrics.map((m) => ({ id: m.id, name: m.name, unit: m.unit })),
+      exercises: exercises.map((e) => ({ id: e.id, name: e.name, categoryId: e.categoryId, mode: e.unilateralMode })),
+      routines: routines.map((r) => ({ id: r.id, name: r.name, days: (r.days || []).map((d) => ({ id: d.id, name: d.name })) })),
+      phases: phases.map((p) => ({ id: p.id, name: p.name, active: p.active })),
+      validAnatomicalIds: global.AnatomyAtlas ? global.AnatomyAtlas.STRUCTURES.map((s) => s.id) : []
+    };
+
+    return `You are operating my KineticOS offline workout & athletic tracking database via its Inbound AI Command Console.
+RULES:
+1. Whenever I ask you to add, edit, or delete exercises, routines, workouts, sets, body measurements, goals, or anatomy links, reply with a valid JSON code block matching the schema below.
+2. Always reuse existing IDs from the LIVE ID LOOKUP MAP below when modifying existing items; invent clean snake_case IDs for new items.
+3. Tracking fields supported on exercises/sets: weight (kg), reps, bandId, distance (m), timeSec (s), durationMin (min), holdSec (s), breaths, rir, rpe (1-10), customVal + customUnit (e.g. cm, km), side ("L"|"R"), setType ("N"|"W"|"D"|"F").
+
+${PATCH_SCHEMA_DOC}
+
+LIVE ID LOOKUP MAP:
+${JSON.stringify(lookup, null, 2)}
+
+Confirm you understand the KineticOS protocol and await my instructions.`;
+  }
+
   global.AIBridge = {
     PATCH_SCHEMA_DOC,
     SAMPLE_TEST_PATCH,
     extractData,
     buildAuditBundle,
     buildProgramBuilderBundle,
+    buildSystemManual,
     parsePatchInput,
     previewPatch,
     applyPatch

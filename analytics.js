@@ -150,7 +150,9 @@
     { id: 'max_speed', label: 'Max Speed', unit: 'm/s' },
     { id: 'max_pace', label: 'Best Pace', unit: 'min/km' },
     { id: 'total_distance', label: 'Total Distance', unit: 'm' },
-    { id: 'total_time', label: 'Total Time / Hold', unit: 's' }
+    { id: 'total_time', label: 'Total Time / Hold', unit: 's' },
+    { id: 'total_duration_min', label: 'Total Duration (min)', unit: 'min' },
+    { id: 'max_custom', label: 'Max Custom Measure', unit: 'val' }
   ];
 
   function buildSeries(sets, graphType, bandMap = {}, exactReps = 8) {
@@ -211,6 +213,12 @@
           break;
         case 'total_time':
           val = daySets.reduce((acc, s) => acc + (Number(s.timeSec || s.holdSec) || 0), 0);
+          break;
+        case 'total_duration_min':
+          val = daySets.reduce((acc, s) => acc + (Number(s.durationMin) || 0), 0);
+          break;
+        case 'max_custom':
+          val = Math.max(0, ...daySets.map((s) => Number(s.customVal) || 0));
           break;
         case 'max_speed': {
           const speeds = daySets
