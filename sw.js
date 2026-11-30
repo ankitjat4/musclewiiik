@@ -1,4 +1,4 @@
-const CACHE_NAME = 'kineticos-v2.0.0';
+const CACHE_NAME = 'kineticos-v3.0.0';
 const LOCAL_ASSETS = [
   './',
   './index.html',
@@ -46,12 +46,10 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(req.url);
 
-  // Skip GitHub API / online exercise API calls from SW cache
   if (url.hostname === 'api.github.com' || url.hostname.includes('wger.de') || url.hostname.includes('raw.githubusercontent.com')) {
     return;
   }
 
-  // Cache-first for CDN libraries & fonts
   if (CDN_HOSTS.some((h) => url.hostname.includes(h))) {
     event.respondWith(
       caches.match(req).then((cached) => {
@@ -68,7 +66,6 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Stale-while-revalidate for local app shell files
   event.respondWith(
     caches.match(req).then((cached) => {
       const networkFetch = fetch(req).then((res) => {

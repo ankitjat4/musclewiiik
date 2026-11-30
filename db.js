@@ -26,6 +26,25 @@
     snapshots: 'id, createdAt'
   });
 
+  db.version(2).stores({
+    meta: 'key',
+    categories: 'id, name, sortOrder',
+    exercises: 'id, name, categoryId, isFavorite, linkGroupId, lastUsed',
+    routines: 'id, name, sortOrder',
+    workouts: 'date',
+    sessions: 'id, date, startedAt, endedAt',
+    sets: 'id, date, exerciseId, sortOrder, [date+exerciseId]',
+    bodyMetrics: 'id, name, group, sortOrder',
+    bodyLogs: 'id, metricId, date, [metricId+date]',
+    goals: 'id, exerciseId, metricType, achieved',
+    phases: 'id, sortOrder',
+    matchProtocols: 'id, name',
+    bands: 'id, name, sortOrder',
+    qualityTags: 'id, label, sortOrder',
+    mediaBlobs: 'id, exerciseId',
+    snapshots: 'id, createdAt'
+  });
+
   // Helper: UUID & Date utilities
   const uid = (prefix = 'id') =>
     `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
@@ -937,8 +956,94 @@
         }
       );
     }
+    await migrateRoutinesToTwoLevel();
     return getUIConfig();
   }
+
+  async function migrateRoutinesToTwoLevel() {
+    const all = await db.routines.orderBy('sortOrder').toArray();
+    if (!all.length) return;
+    const needsMigration = all.some((r) => !Array.isArray(r.days));
+    if (!needsMigration) return;
+
+    const flatList = all.filter((r) => !Array.isArray(r.days));
+    const already2L = all.filter((r) => Array.isArray(r.days));
+
+    const dossierDays = flatList.map((r, idx) => ({
+      id: r.id || uid('day'),
+      name: r.name,
+      dayHint: r.dayHint || '',
+      sortOrder: r.sortOrder || (idx + 1),
+      items: (r.items || []).map((it) => ({
+        exerciseId: it.exerciseId,
+        mode: (it.targetReps || it.targetWeight || (it.presetSets && it.presetSets.length)) ? 'predefined' : 'copy_prev',
+        supersetGroup: it.supersetGroup || null,
+        presetSets: Array.isArray(it.presetSets) && it.presetSets.length
+          ? it.presetSets
+          : Array.from({ length: Math.max(1, Number(it.targetSets) || 2) }, () => ({
+              weight: it.targetWeight ?? null,
+              reps: it.targetReps ?? null,
+              bandId: null,
+              holdSec: null,
+              breaths: null,
+              distance: null,
+              timeSec: null,
+              rir: null,
+              side: null
+            }))
+      }))
+    }));
+
+    await db.transaction('rw', db.routines, async () => {
+      for (const f of flatList) await db.routines.delete(f.id);
+      if (dossierDays.length) {
+        const existingDossier = already2L.find((p) => p.id === 'prog_dossier');
+        await db.routines.put({
+          id: 'prog_dossier',
+          name: 'Clinical Rebuild Dossier',
+          sortOrder: 1,
+          days: existingDossier ? [...existingDossier.days, ...dossierDays] : dossierDays
+        });
+      }
+    });
+  }
+
+  // Upsert Body Log by (metricId + date) so same-day entries update cleanly instead of duplicating
+  async function upsertBodyLog(metricId, date, value, existingId = null) {
+    const valNum = Number(value);
+    if (isNaN(valNum)) throw new Error('Invalid numeric value.');
+    if (existingId) {
+      await db.bodyLogs.put({ id: existingId, metricId, date, value: valNum });
+    } else {
+      const sameDay = await db.bodyLogs.where({ metricId, date }).first();
+      if (sameDay) {
+        await db.bodyLogs.put({ ...sameDay, value: valNum });
+      } else {
+        await db.bodyLogs.put({ id: uid('bl'), metricId, date, value: valNum });
+      }
+    }
+    await touchModified();
+  }
+
+  async function deleteBodyLog(id) {
+    const rec = await db.bodyLogs.get(id);
+    await db.bodyLogs.delete(id);
+    await touchModified();
+    return rec;
+  }
+
+  async function deleteSnapshot(id) {
+    await db.snapshots.delete(id);
+  }
+
+  async function clearSnapshots() {
+    await db.snapshots.clear();
+  }
+
+  async function renameSnapshot(id, label) {
+    await db.snapshots.update(id, { label });
+  }
+
 
   async function touchModified() {
     const now = Date.now();
@@ -966,7 +1071,7 @@
   // FULL PORTABILITY: JSON BACKUP / RESTORE & FITNOTES-STYLE CSV EXPORT
   // ==========================================================================
   const EXPORTABLE_TABLES = [
-    'meta', 'categories', 'exercises', 'routines', 'workouts', 'sets',
+    'meta', 'categories', 'exercises', 'routines', 'workouts', 'sessions', 'sets',
     'bodyMetrics', 'bodyLogs', 'goals', 'phases', 'matchProtocols',
     'bands', 'qualityTags'
   ];
@@ -1191,6 +1296,12 @@
     restoreSnapshot,
     exportFitNotesCSV,
     importFitNotesCSV,
-    resetBodyMetricsToPractical
+    resetBodyMetricsToPractical,
+    upsertBodyLog,
+    deleteBodyLog,
+    deleteSnapshot,
+    clearSnapshots,
+    renameSnapshot,
+    migrateRoutinesToTwoLevel
   };
 })(window);

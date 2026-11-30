@@ -29,7 +29,7 @@
         </div>
         <div>
           <div class="brand-name" id="app-brand-name">KineticOS</div>
-          <div class="brand-sub">Offline Hub</div>
+          <div class="brand-sub" id="app-brand-sub">Checking...</div>
         </div>
       </div>
       <nav id="side-nav-list" class="side-nav-list"></nav>
@@ -93,6 +93,8 @@
       <main id="main-viewport" class="main-viewport">
         <!-- VIEW 1: DAILY LOG (FitNotes Home + Anchor + Match Mode) -->
         <section id="view-log" class="view active" data-view="log">
+          <div id="live-focus-container" class="live-focus-container hidden"></div>
+          <div id="standard-log-container">
           <div class="date-strip" id="date-swipe-zone">
             <button class="icon-btn" data-action="date-prev" aria-label="Previous Day"><i data-lucide="chevron-left"></i></button>
             <button class="date-center-btn" data-action="open-date-picker">
@@ -140,6 +142,7 @@
             </aside>
           </div>
 
+          </div><!-- /standard-log-container -->
           <!-- Floating Action Button (Phone) -->
           <div class="fab-cluster">
             <button class="fab fab-secondary" data-action="open-load-routine" title="Load Routine">
@@ -217,6 +220,7 @@
             <button class="subtab" data-subtab="graphs-view">Exercise Graphs</button>
             <button class="subtab" data-subtab="prs-view">PRs & Goals</button>
             <button class="subtab" data-subtab="breakdown-view">Volume Breakdown</button>
+            <button class="subtab" data-subtab="symmetry-view">L/R Symmetry</button>
           </div>
           <div id="analytics-viewport" class="subview-body"></div>
         </section>
