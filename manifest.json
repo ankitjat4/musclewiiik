@@ -1,0 +1,25 @@
+{
+  "name": "KineticOS \u2014 Intelligent Workout & Anatomy Hub",
+  "short_name": "KineticOS",
+  "description": "Offline-first FitNotes-grade workout tracker, interactive anatomical atlas, programmable timers, and zero-API AI bridge.",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0F172A",
+  "theme_color": "#0F172A",
+  "categories": [
+    "fitness",
+    "health",
+    "sports",
+    "utilities"
+  ],
+  "icons": [
+    {
+      "src": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Crect width='512' height='512' rx='112' fill='%230F172A'/%3E%3Cpath d='M128 256h64l36-96 56 192 36-96h64' fill='none' stroke='%2314B8A6' stroke-width='36' stroke-linecap='round' stroke-linejoin='round'/%3E%3Ccircle cx='256' cy='256' r='200' fill='none' stroke='%231E293B' stroke-width='16'/%3E%3C/svg%3E",
+      "sizes": "512x512",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
