@@ -1,4 +1,4 @@
-/* ==========================================================================
+/* =========================================================================
    KineticOS — Interactive Anatomical Atlas v2
    75+ Structures across 5 Layers: Skeleton | Superficial | Deep | Tendons & Ligaments | Nerves
    Organic Contoured SVG + Touch Pan / Pinch-Zoom / Wheel Zoom + Region Camera
