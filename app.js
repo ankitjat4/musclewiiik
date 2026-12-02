@@ -33,7 +33,9 @@
       date: null,
       startedAt: null,
       reopened: false,
+      fromPrescription: false,
       originalEndedAt: null,
+      originalDurationSec: 0,
       originalRpe: null,
       originalNote: '',
       extraExerciseIds: []
@@ -202,6 +204,12 @@
 
   function getLiveElapsedSec() {
     if (!AppState.activeWorkout.running || !AppState.activeWorkout.startedAt) return 0;
+    if (AppState.activeWorkout.reopened) {
+      if (AppState.activeWorkout.originalDurationSec > 0) return AppState.activeWorkout.originalDurationSec;
+      if (AppState.activeWorkout.originalEndedAt) {
+        return Math.max(0, Math.floor((AppState.activeWorkout.originalEndedAt - AppState.activeWorkout.startedAt) / 1000));
+      }
+    }
     return Math.max(0, Math.floor((Date.now() - AppState.activeWorkout.startedAt) / 1000));
   }
 
@@ -348,29 +356,36 @@
     refreshIcons();
   }
 
-  async function startActiveWorkout(name = 'Freestyle Workout', existingSession = null) {
+  async function startActiveWorkout(name = 'Freestyle Workout', existingSession = null, opts = {}) {
     const isReopen = Boolean(existingSession && existingSession.endedAt);
     AppState.activeWorkout = {
       running: true,
       minimized: false,
-      paused: false,
+      paused: isReopen,
       sessionId: existingSession?.id || global.DB.uid('sess'),
       name: existingSession?.name || name,
       date: existingSession?.date || AppState.currentDate,
       startedAt: existingSession?.startedAt || Date.now(),
       reopened: isReopen,
+      fromPrescription: Boolean(opts.fromPrescription),
       originalEndedAt: isReopen ? existingSession.endedAt : null,
+      originalDurationSec: isReopen ? (existingSession.durationSec || Math.max(60, Math.round((existingSession.endedAt - existingSession.startedAt) / 1000))) : 0,
       originalRpe: existingSession?.rpe ?? null,
       originalNote: existingSession?.note || '',
       extraExerciseIds: []
     };
+    AppState.guidedFlow.activeSetId = null;
+    AppState.guidedFlow.awaitingCheckSetId = null;
     AppState.currentDate = AppState.activeWorkout.date;
     persistActiveWorkout();
+    global.TimerEngine.stop();
     global.TimerEngine.resetWorkoutClock();
-    global.TimerEngine.startWorkoutClock();
+    if (!isReopen) {
+      global.TimerEngine.startWorkoutClock();
+    }
     if (AppState.view !== 'log') await switchView('log');
     else await renderDailyLog();
-    toast(`Started: ${AppState.activeWorkout.name}`);
+    toast(isReopen ? `Editing: ${AppState.activeWorkout.name}` : `Started: ${AppState.activeWorkout.name}`);
   }
 
   async function openFinishWorkoutModal() {
@@ -617,12 +632,34 @@
     }
 
     const setIdx = exSets.findIndex((s) => s.id === target.id) + 1;
-    const workSec = Number(target.holdSec) || Number(target.timeSec) || Number(ex.timerPreset?.phases?.[ex.timerPreset.phases.length - 1]?.sec) || 30;
-    const useMultiPhase = Boolean(ex.timerPreset && (ex.timerPreset.mode === 'breathing' || ex.timerPreset.mode === 'interval' || ex.timerPreset.mode === 'tempo'));
+    const timed = isTimedExercise(ex, target);
 
     AppState.guidedFlow.activeSetId = target.id;
     AppState.guidedFlow.awaitingCheckSetId = null;
     await renderDailyLog();
+
+    if (!timed) {
+      // Rep-based exercise: 3s Prep -> Go beep -> highlights set as active until user ticks ✓
+      global.TimerEngine.startPreset(
+        {
+          mode: 'prep',
+          title: ex.name,
+          cycles: 1,
+          phases: [{ name: `Get Ready · ${ex.name.slice(0, 18)} Set ${setIdx}`, sec: 3, tone: 'info', badge: 'PREP' }]
+        },
+        async () => {
+          AppState.guidedFlow.activeSetId = null;
+          AppState.guidedFlow.awaitingCheckSetId = target.id;
+          await renderDailyLog();
+          toast(`Go! Do Set ${setIdx}, then tap ✓ for rest`, 3200);
+        },
+        'go'
+      );
+      return;
+    }
+
+    const workSec = Number(target.holdSec) || Number(target.timeSec) || Number(ex.timerPreset?.phases?.[ex.timerPreset.phases.length - 1]?.sec) || 30;
+    const useMultiPhase = Boolean(ex.timerPreset && (ex.timerPreset.mode === 'breathing' || ex.timerPreset.mode === 'interval' || ex.timerPreset.mode === 'tempo'));
 
     global.TimerEngine.startGuidedSet({
       title: ex.name,
@@ -719,7 +756,7 @@
                 ${deltaHTML}
               </div>
               <div style="display:flex;align-items:center;gap:6px;">
-                ${timedEx && !s.completed ? `<button class="icon-btn xs" style="color:var(--accent);" data-action="start-guided-set" data-ex-id="${exId}" data-set-id="${s.id}" title="Run Guided Timer (5s Prep + Work)"><i data-lucide="play"></i></button>` : ''}
+                ${!s.completed ? `<button class="icon-btn xs" style="color:var(--accent);" data-action="start-guided-set" data-ex-id="${exId}" data-set-id="${s.id}" title="${timedEx ? 'Start Timed Set (5s Prep + Work)' : 'Start Set (3s Prep + Go)'}"><i data-lucide="play"></i></button>` : ''}
                 <button class="icon-btn xs" data-action="edit-set" data-set-id="${s.id}" data-ex-id="${exId}" title="Tags, Type & Comment"><i data-lucide="more-horizontal"></i></button>
                 <button class="set-check ${s.completed ? 'checked' : ''}" data-action="toggle-set-complete" data-set-id="${s.id}" data-ex-id="${exId}"><i data-lucide="check" style="width:14px;height:14px;"></i></button>
               </div>
@@ -749,7 +786,7 @@
               <span class="ex-name">${esc(ex.name)}</span>
             </div>
             <div class="ex-card-actions">
-              ${isTimedExercise(ex, exSets[0]) && exSets.some((x) => !x.completed) ? `<button class="guided-start-btn" data-action="start-guided-set" data-ex-id="${exId}" title="Start Guided Flow (5s Prep → Work → Rest)"><i data-lucide="play" style="width:12px;height:12px;"></i> Start</button>` : ''}
+              ${exSets.some((x) => !x.completed) ? `<button class="guided-start-btn" data-action="start-guided-set" data-ex-id="${exId}" title="Start Exercise Flow"><i data-lucide="play" style="width:12px;height:12px;"></i> Start</button>` : ''}
               <button class="icon-btn sm" data-action="open-dossier-card" data-ex-id="${exId}"><i data-lucide="info"></i></button>
               <button class="icon-btn sm" data-action="open-ex-card-menu" data-ex-id="${exId}"><i data-lucide="more-horizontal"></i></button>
             </div>
@@ -773,13 +810,15 @@
               <strong style="font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(AppState.activeWorkout.name)}</strong>
             </div>
             <div class="text-xs mono muted" style="margin-top:3px;">
-              Started ${fmtClockTime(AppState.activeWorkout.startedAt)} · <strong style="color:var(--accent);" id="live-clock-display">${clockStr}</strong> · ${done}/${total} sets
+              ${AppState.activeWorkout.reopened
+                ? `Saved ${fmtClockTime(AppState.activeWorkout.startedAt)}–${fmtClockTime(AppState.activeWorkout.originalEndedAt)} · <strong style="color:var(--amber);">${clockStr}</strong> · ${done}/${total} sets`
+                : `Started ${fmtClockTime(AppState.activeWorkout.startedAt)} · <strong style="color:var(--accent);" id="live-clock-display">${clockStr}</strong> · ${done}/${total} sets`}
             </div>
           </div>
           <div style="display:flex;gap:5px;flex-shrink:0;">
             <button class="icon-btn sm" data-action="minimize-live-workout" title="Minimize"><i data-lucide="minimize-2"></i></button>
-            <button class="icon-btn sm" data-action="toggle-active-workout-pause" title="Pause/Resume"><i data-lucide="${AppState.activeWorkout.paused ? 'play' : 'pause'}"></i></button>
-            <button class="btn btn-sm btn-primary" data-action="open-finish-workout-modal">Finish</button>
+            ${!AppState.activeWorkout.reopened ? `<button class="icon-btn sm" data-action="toggle-active-workout-pause" title="Pause/Resume"><i data-lucide="${AppState.activeWorkout.paused ? 'play' : 'pause'}"></i></button>` : ''}
+            <button class="btn btn-sm btn-primary" data-action="open-finish-workout-modal">${AppState.activeWorkout.reopened ? 'Save Edits' : 'Finish'}</button>
           </div>
         </div>
         <div class="live-progress-track"><div class="live-progress-fill" style="width:${pct}%"></div></div>
@@ -2264,7 +2303,7 @@
       case 'start-prescribed-workout': {
         const w = await getOrCreateWorkoutMeta(AppState.currentDate);
         const title = w.prescription?.title || "Coach Prescribed Plan";
-        await startActiveWorkout(title);
+        await startActiveWorkout(title, null, { fromPrescription: true });
         break;
       }
       case 'dismiss-prescription': {
@@ -2299,14 +2338,54 @@
         break;
       case 'open-finish-workout-modal': await openFinishWorkoutModal(); break;
       case 'confirm-finish-workout': await confirmFinishWorkout(); break;
-      case 'discard-active-workout':
-        if (!confirm('Exit live session without locking a session card? (Logged sets stay saved)')) return;
+      case 'discard-active-workout': {
+        const isReopen = Boolean(AppState.activeWorkout.reopened);
+        const isPresc = Boolean(AppState.activeWorkout.fromPrescription);
+        const msg = isReopen
+          ? 'Close edit mode and return to the saved session?'
+          : (isPresc
+            ? 'Exit without saving? All checked sets will be reset to unchecked.'
+            : 'Exit and discard this unsaved session? Sets logged in this session will be removed.');
+        if (!confirm(msg)) return;
+
+        const wkDate = AppState.activeWorkout.date;
+        const wkSessId = AppState.activeWorkout.sessionId;
+        global.TimerEngine.stop();
         global.TimerEngine.resetWorkoutClock();
+        AppState.guidedFlow.activeSetId = null;
+        AppState.guidedFlow.awaitingCheckSetId = null;
+
+        if (!isReopen && wkDate) {
+          const daySets = await global.DB.db.sets.where('date').equals(wkDate).toArray();
+          const mine = daySets.filter((s) => !s.sessionId || s.sessionId === wkSessId);
+          if (isPresc) {
+            for (const s of mine) {
+              s.completed = false;
+              s.sessionId = null;
+              await global.DB.db.sets.put(s);
+            }
+          } else {
+            if (mine.length) await global.DB.db.sets.bulkDelete(mine.map((s) => s.id));
+            const remaining = await global.DB.db.sets.where('date').equals(wkDate).toArray();
+            const remainingExIds = new Set(remaining.map((s) => s.exerciseId));
+            const w = await global.DB.db.workouts.get(wkDate);
+            if (w) {
+              w.exerciseOrder = (w.exerciseOrder || []).filter((id) => remainingExIds.has(id));
+              await global.DB.db.workouts.put(w);
+            }
+          }
+          await global.DB.touchModified();
+        }
+
         AppState.activeWorkout.running = false;
         AppState.activeWorkout.minimized = false;
+        AppState.activeWorkout.reopened = false;
+        AppState.activeWorkout.fromPrescription = false;
         persistActiveWorkout();
         await renderDailyLog();
+        toast(isReopen ? 'Closed edit mode' : 'Session discarded cleanly');
         break;
+      }
       case 'reopen-session': {
         e.stopPropagation();
         const sess = await global.DB.db.sessions.get(el.getAttribute('data-sess-id'));
@@ -2523,7 +2602,16 @@
             if (!nextSet) {
               global.TimerEngine.stop();
               global.TimerEngine.playExerciseComplete();
-              toast(`✓ ${ex ? ex.name : 'Exercise'} complete!`, 3200);
+              const nextOther = daySets.find((x) => x.exerciseId !== s.exerciseId && !x.completed && (!sessId || !x.sessionId || x.sessionId === sessId));
+              if (nextOther) {
+                const nextEx = await global.DB.db.exercises.get(nextOther.exerciseId);
+                toast(`✓ ${ex ? ex.name : 'Exercise'} complete! Next: ${nextEx ? nextEx.name : 'Next exercise'} — tap ▶ Start`, 4200);
+                setTimeout(() => {
+                  document.getElementById(`ex-card-${nextOther.exerciseId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                }, 250);
+              } else {
+                toast(`✓ ${ex ? ex.name : 'Exercise'} complete! All sets done — tap Finish`, 4200);
+              }
             } else if (AppState.uiConfig.autoStartRestTimer !== false && ex) {
               const restSec = Number(ex.defaultRestSec) > 0 ? Number(ex.defaultRestSec) : 15;
               const nextIdx = exSets.findIndex((x) => x.id === nextSet.id) + 1;
