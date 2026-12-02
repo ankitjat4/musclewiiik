@@ -79,7 +79,7 @@
   // PR ENGINE (Actual & Estimated + FitNotes PR Precedence)
   // ==========================================================================
   function computePRs(sets, bandMap = {}, usePrecedence = true) {
-    const working = sets.filter((s) => s.setType !== 'W');
+    const working = sets.filter((s) => s.completed !== false && s.setType !== 'W');
     const actualByRep = {}; // { reps: { weight, date, setId, superseded: false } }
     let bestEst1RM = { value: 0, date: null, setId: null };
 
@@ -156,7 +156,7 @@
   ];
 
   function buildSeries(sets, graphType, bandMap = {}, exactReps = 8) {
-    const working = sets.filter((s) => s.setType !== 'W').sort((a, b) => a.date.localeCompare(b.date));
+    const working = sets.filter((s) => s.completed !== false && s.setType !== 'W').sort((a, b) => a.date.localeCompare(b.date));
     const byDate = {};
     for (const s of working) {
       if (!byDate[s.date]) byDate[s.date] = [];
@@ -315,7 +315,8 @@
     const grouped = [];
     const seen = new Map();
     let totalVolume = 0;
-    for (const s of sets) {
+    const doneSets = sets.filter((s) => s.completed !== false);
+    for (const s of doneSets) {
       if (s.setType !== 'W') {
         totalVolume += effectiveWeight(s, bandMap) * (Number(s.reps) || 1);
       }
@@ -357,7 +358,7 @@
     // Stats Row
     ctx.fillStyle = '#94A3B8';
     ctx.font = '600 15px JetBrains Mono, monospace';
-    ctx.fillText(`EXERCISES: ${grouped.length}   |   SETS: ${sets.length}   |   VOLUME: ${Math.round(totalVolume)} kg`, 36, 130);
+    ctx.fillText(`EXERCISES: ${grouped.length}   |   SETS: ${doneSets.length}   |   VOLUME: ${Math.round(totalVolume)} kg`, 36, 130);
 
     ctx.strokeStyle = 'rgba(148,163,184,0.2)';
     ctx.beginPath();

@@ -453,6 +453,11 @@
       rpe: fd.get('rpe') !== '' ? Number(fd.get('rpe')) : null,
       note: (fd.get('note') || '').trim()
     });
+    const wMeta = await global.DB.db.workouts.get(date);
+    if (wMeta && wMeta.prescription) {
+      wMeta.prescription.completed = true;
+      await global.DB.db.workouts.put(wMeta);
+    }
     await global.DB.touchModified();
 
     global.TimerEngine.resetWorkoutClock();
@@ -666,6 +671,7 @@
               <button class="icon-btn sm" data-action="open-ex-card-menu" data-ex-id="${exId}"><i data-lucide="more-horizontal"></i></button>
             </div>
           </div>
+          ${workout.exerciseCues?.[exId] ? `<div class="live-ex-cue"><strong>Cue:</strong> ${esc(workout.exerciseCues[exId])}</div>` : ''}
           <div>${rows || '<div class="text-xs muted" style="padding:10px 12px;">Tap + Add Set below.</div>'}</div>
           <div class="ex-card-footer">
             <span class="text-xs muted mono">${exSets.filter((x) => x.completed).length}/${exSets.length} done</span>
@@ -738,6 +744,25 @@
     document.getElementById('standard-log-container').classList.remove('hidden');
 
     const widgets = [];
+
+    // 0. Coach Prescribed Day Banner (when AI has programmed this date)
+    if (workout.prescription && !workout.prescription.completed && !AppState.activeWorkout.running) {
+      widgets.push(`
+        <div class="card" style="padding:11px 13px;margin:0;background:linear-gradient(135deg, rgba(20,184,166,0.18), rgba(30,41,59,0.96));border-color:var(--accent);">
+          <div style="display:flex;justify-content:space-between;align-items:start;gap:8px;">
+            <div style="min-width:0;flex:1;">
+              <span class="badge badge-teal">✨ COACH PRESCRIBED PLAN</span>
+              <div style="font-weight:700;font-size:14.5px;margin-top:4px;">${esc(workout.prescription.title || "Today's Plan")}</div>
+              ${workout.prescription.directive ? `<div class="text-xs muted" style="margin-top:2px;">${esc(workout.prescription.directive)}</div>` : ''}
+            </div>
+            <div style="display:flex;gap:4px;flex-shrink:0;">
+              <button class="btn btn-sm btn-primary" data-action="start-prescribed-workout"><i data-lucide="play"></i> Start Plan</button>
+              <button class="icon-btn xs" data-action="dismiss-prescription" title="Dismiss Banner"><i data-lucide="x"></i></button>
+            </div>
+          </div>
+        </div>
+      `);
+    }
 
     // 1. Primary Action Bar: Start Live Workout + Quick Athletic Activity
     if (!AppState.activeWorkout.running) {
@@ -1657,15 +1682,18 @@
     const sub = AppState.subtabs.analytics;
     document.querySelectorAll('#view-analytics .subtab').forEach((b) => b.classList.toggle('active', b.getAttribute('data-subtab') === sub));
     const vp = document.getElementById('analytics-viewport');
-    const [exercises, categories, sets, sessions, bands, goals, bodyLogs] = await Promise.all([
+    const [exercises, categories, allSetsRaw, sessions, workoutsAll, bands, goals, bodyLogs] = await Promise.all([
       global.DB.db.exercises.orderBy('name').toArray(),
       global.DB.db.categories.toArray(),
       global.DB.db.sets.toArray(),
       global.DB.db.sessions.toArray(),
+      global.DB.db.workouts.toArray(),
       global.DB.db.bands.toArray(),
       global.DB.db.goals.toArray(),
       global.DB.db.bodyLogs.orderBy('date').toArray()
     ]);
+    const sets = allSetsRaw.filter((s) => s.completed !== false);
+    const workoutByDate = Object.fromEntries(workoutsAll.map((w) => [w.date, w]));
     const exMap = Object.fromEntries(exercises.map((e) => [e.id, e]));
     const catMap = Object.fromEntries(categories.map((c) => [c.id, c]));
     const bandMap = Object.fromEntries(bands.map((b) => [b.id, b]));
@@ -1704,9 +1732,11 @@
         const iso = `${monthPrefix}-${String(d).padStart(2, '0')}`;
         const info = byDate[iso];
         const cnt = info ? info.sets.length : 0;
+        const plan = workoutByDate[iso]?.prescription;
+        const hasPlan = Boolean(plan && !plan.completed && cnt === 0);
         cells += `
-          <div class="cal-cell ${iso === today ? 'today' : ''} ${cnt ? 'has-workout' : ''} ${AppState.calSelectedDate === iso ? 'selected-cal' : ''}" data-action="select-cal-date" data-date="${iso}">
-            <div style="display:flex;justify-content:space-between;align-items:center;"><span class="mono text-xs">${d}</span>${cnt ? `<span class="cal-set-count mono">${cnt}</span>` : ''}</div>
+          <div class="cal-cell ${iso === today ? 'today' : ''} ${cnt ? 'has-workout' : (hasPlan ? 'has-plan' : '')} ${AppState.calSelectedDate === iso ? 'selected-cal' : ''}" data-action="select-cal-date" data-date="${iso}">
+            <div style="display:flex;justify-content:space-between;align-items:center;"><span class="mono text-xs">${d}</span>${cnt ? `<span class="cal-set-count mono">${cnt}</span>` : (hasPlan ? `<span class="cal-plan-pill mono">PLAN</span>` : '')}</div>
             <div class="cal-dots">${(info ? [...info.colors] : []).slice(0, 5).map((col) => `<span class="cal-dot" style="background:${col}"></span>`).join('')}</div>
           </div>
         `;
@@ -1714,7 +1744,10 @@
 
       const selInfo = byDate[AppState.calSelectedDate];
       const daySess = sessions.filter((s) => s.date === AppState.calSelectedDate);
-      let previewHTML = `<p class="text-xs muted" style="margin:6px 0 0;">No workouts logged on ${AppState.calSelectedDate}.</p>`;
+      const selPlan = workoutByDate[AppState.calSelectedDate]?.prescription;
+      let previewHTML = (selPlan && !selPlan.completed)
+        ? `<div class="badge badge-amber" style="margin-bottom:6px;">✨ PLAN: ${esc(selPlan.title)}</div><p class="text-xs muted" style="margin:2px 0 0;">${esc(selPlan.directive || 'Scheduled Coach Plan')}</p>`
+        : `<p class="text-xs muted" style="margin:6px 0 0;">No workouts logged on ${AppState.calSelectedDate}.</p>`;
       if (selInfo?.sets.length) {
         const grouped = {};
         for (const s of selInfo.sets) (grouped[s.exerciseId] ||= []).push(s);
@@ -1884,23 +1917,33 @@
   // ==========================================================================
   async function renderAIView() {
     const vp = document.getElementById('ai-viewport');
-    const snaps = await global.DB.db.snapshots.orderBy('createdAt').reverse().toArray();
+    const [snaps, coachMem] = await Promise.all([
+      global.DB.db.snapshots.orderBy('createdAt').reverse().toArray(),
+      global.DB.getCoachMemory()
+    ]);
     if (!AppState.extractTo) AppState.extractTo = global.DB.todayISO();
     if (!AppState.extractFrom) AppState.extractFrom = shiftDate(AppState.extractTo, -30);
 
     vp.innerHTML = `
-      <div class="card" style="background:linear-gradient(135deg, rgba(20,184,166,0.14), rgba(30,41,59,0.95));border-color:rgba(20,184,166,0.35);">
-        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
-          <div style="flex:1;min-width:200px;">
-            <strong style="font-size:14.5px;display:flex;align-items:center;gap:6px;"><i data-lucide="book-open" style="width:16px;height:16px;color:var(--accent);"></i>Universal AI System Manual</strong>
-            <div class="text-xs muted" style="margin-top:2px;">Paste this into ANY brand-new Gemini, Claude, or ChatGPT chat so it instantly knows all commands & your live database IDs—zero code knowledge needed.</div>
+      <div class="card" style="background:linear-gradient(135deg, rgba(20,184,166,0.16), rgba(30,41,59,0.96));border-color:rgba(20,184,166,0.4);">
+        <div style="display:flex;justify-content:space-between;align-items:start;flex-wrap:wrap;gap:10px;margin-bottom:10px;">
+          <div style="flex:1;min-width:210px;">
+            <span class="badge badge-teal">🧠 ZERO-BLANK-SLATE CONTINUITY</span>
+            <h3 style="margin:5px 0 3px;font-size:15.5px;">One-Tap Coach Handover Packet</h3>
+            <div class="text-xs muted">Copies your Coach Rolling Memory, 7d/30d Anatomical Muscle/Tendon Heatmap, last 14 days of sets (with exact IDs), body logs, and live ID map for any new chat.</div>
           </div>
-          <button class="btn btn-sm btn-primary" data-action="ai-copy-manual"><i data-lucide="copy"></i> Copy AI System Manual</button>
+          <button class="btn btn-primary" data-action="ai-copy-manual"><i data-lucide="copy"></i> Copy Handover Packet</button>
+        </div>
+        <div style="background:rgba(11,18,32,0.65);border:1px solid var(--border-subtle);border-radius:8px;padding:9px 11px;position:relative;">
+          <button class="icon-btn xs" style="position:absolute;top:6px;right:6px;" data-action="open-coach-memory-editor" title="Edit Coach Memory Manually"><i data-lucide="pencil"></i></button>
+          <div class="text-xs" style="padding-right:26px;"><strong style="color:var(--accent);">Current Focus:</strong> ${esc(coachMem.currentFocus)}</div>
+          <div class="text-xs" style="margin-top:4px;"><strong style="color:var(--amber);">Next Directive:</strong> ${esc(coachMem.nextSessionDirective)}</div>
+          ${coachMem.updatedAt ? `<div class="text-xs muted mono" style="margin-top:4px;">Memory Updated: ${new Date(coachMem.updatedAt).toLocaleString()}</div>` : ''}
         </div>
       </div>
 
       <div class="card">
-        <h3 class="card-title" style="margin-bottom:8px;"><i data-lucide="table-2"></i> Data Extraction Matrix</h3>
+        <h3 class="card-title" style="margin-bottom:8px;"><i data-lucide="table-2"></i> Custom Data Extraction Matrix</h3>
         <div class="form-grid-2" style="margin-bottom:8px;">
           <div class="form-group" style="margin:0;"><label class="form-label">From Date</label><input type="date" id="ext-from" class="input mono" value="${AppState.extractFrom}" /></div>
           <div class="form-group" style="margin:0;"><label class="form-label">To Date</label><input type="date" id="ext-to" class="input mono" value="${AppState.extractTo}" /></div>
@@ -1910,14 +1953,13 @@
           <button class="pill-btn sm" data-action="ext-preset" data-days="30">Last 30d</button>
           <button class="pill-btn sm" data-action="ext-preset" data-days="90">Last 90d</button>
           <button class="btn btn-sm btn-primary" data-action="run-data-extract">Generate Table</button>
-          <button class="btn btn-sm btn-secondary" data-action="ai-export-builder">Copy Full DB Prompt</button>
         </div>
         <div id="ext-output-slot">${AppState.lastExtract ? renderExtractOutputHTML(AppState.lastExtract) : '<p class="text-xs muted">Select a range and tap Generate Table.</p>'}</div>
       </div>
 
       <div class="card">
-        <div class="card-header"><h3 class="card-title"><i data-lucide="terminal"></i> Inbound: AI Command Console</h3><button class="btn btn-sm btn-ghost" data-action="ai-load-sample">Load Sample</button></div>
-        <textarea id="ai-patch-input" class="textarea mono text-xs" style="min-height:130px;" placeholder='Paste {"schema": "kineticos-patch-v3", "ops": [...]} here...'></textarea>
+        <div class="card-header"><h3 class="card-title"><i data-lucide="terminal"></i> Inbound: AI Command Console (APP_PATCH v4)</h3><button class="btn btn-sm btn-ghost" data-action="ai-load-sample">Load Sample</button></div>
+        <textarea id="ai-patch-input" class="textarea mono text-xs" style="min-height:130px;" placeholder='Paste {"schema": "kineticos-patch-v4", "ops": [...]} here...'></textarea>
         <div style="display:flex;gap:8px;margin-top:10px;">
           <button class="btn btn-secondary" data-action="ai-preview-patch">Validate & Preview Diff</button>
           <button class="btn btn-primary hidden" id="btn-ai-apply-patch" data-action="ai-apply-patch">Apply Patch</button>
@@ -2097,6 +2139,32 @@
         await renderDailyLog();
         break;
       }
+      case 'start-prescribed-workout': {
+        const w = await getOrCreateWorkoutMeta(AppState.currentDate);
+        const title = w.prescription?.title || "Coach Prescribed Plan";
+        await startActiveWorkout(title);
+        break;
+      }
+      case 'dismiss-prescription': {
+        const w = await getOrCreateWorkoutMeta(AppState.currentDate);
+        delete w.prescription;
+        await global.DB.db.workouts.put(w);
+        await global.DB.touchModified();
+        await renderDailyLog();
+        break;
+      }
+      case 'open-workout-timer':
+        if (AppState.activeWorkout.running) {
+          AppState.activeWorkout.minimized = false;
+          persistActiveWorkout();
+          await switchView('log');
+        } else {
+          openToolsModal();
+        }
+        break;
+      case 'open-timer-sheet':
+        openToolsModal();
+        break;
       case 'start-freestyle-workout': await startActiveWorkout('Freestyle Workout'); break;
       case 'minimize-live-workout': AppState.activeWorkout.minimized = true; persistActiveWorkout(); await renderDailyLog(); break;
       case 'maximize-live-workout': AppState.activeWorkout.minimized = false; AppState.currentDate = AppState.activeWorkout.date; persistActiveWorkout(); await switchView('log'); break;
@@ -2393,12 +2461,39 @@
       case 'dl-ext-csv': if (AppState.lastExtract) downloadFile(`KineticOS_Extract_${AppState.extractFrom}_${AppState.extractTo}.csv`, AppState.lastExtract.csv, 'text/csv'); break;
       case 'ai-export-builder': await copyText(await global.AIBridge.buildProgramBuilderBundle()); break;
       case 'ai-load-sample': { const ta = document.getElementById('ai-patch-input'); if (ta) ta.value = JSON.stringify(global.AIBridge.SAMPLE_TEST_PATCH, null, 2); await handleAction('ai-preview-patch', el, e); break; }
+      case 'open-coach-memory-editor': {
+        const cm = await global.DB.getCoachMemory();
+        openModal('Edit Coach Rolling Memory', `
+          <form id="cm-ed-form">
+            <div class="form-group"><label class="form-label">Overall Summary</label><textarea name="summary" class="textarea" style="min-height:60px;">${esc(cm.summary || '')}</textarea></div>
+            <div class="form-group"><label class="form-label">Current Focus</label><input name="currentFocus" class="input" value="${esc(cm.currentFocus || '')}" /></div>
+            <div class="form-group"><label class="form-label">Next Session Directive</label><input name="nextSessionDirective" class="input" value="${esc(cm.nextSessionDirective || '')}" /></div>
+            <div class="form-group"><label class="form-label">Coach Notes (one per line)</label><textarea name="notes" class="textarea" style="min-height:60px;">${esc((cm.notes || []).join('\n'))}</textarea></div>
+          </form>
+        `, `<button class="btn btn-primary" data-action="save-coach-memory-form">Save Memory</button>`);
+        break;
+      }
+      case 'save-coach-memory-form': {
+        const fd = new FormData(document.getElementById('cm-ed-form'));
+        await global.DB.saveCoachMemory({
+          summary: (fd.get('summary') || '').trim(),
+          currentFocus: (fd.get('currentFocus') || '').trim(),
+          nextSessionDirective: (fd.get('nextSessionDirective') || '').trim(),
+          notes: (fd.get('notes') || '').split('\n').map((s) => s.trim()).filter(Boolean)
+        });
+        closeModal();
+        await renderAIView();
+        toast('Coach memory updated');
+        break;
+      }
       case 'ai-preview-patch': {
         const box = document.getElementById('ai-patch-preview-box'), applyBtn = document.getElementById('btn-ai-apply-patch');
         try {
-          const patch = global.AIBridge.parsePatchInput(document.getElementById('ai-patch-input').value), diff = global.AIBridge.previewPatch(patch);
+          const patch = global.AIBridge.parsePatchInput(document.getElementById('ai-patch-input').value);
+          const diff = await global.AIBridge.previewPatch(patch);
+          const allWarns = diff.flatMap((d) => d.warnings || []);
           AppState.pendingPatch = patch;
-          box.innerHTML = `<div class="badge badge-success" style="margin-bottom:8px;">Valid Patch · ${diff.length} ops</div>${patch.summary ? `<div class="text-sm" style="margin-bottom:6px;">${esc(patch.summary)}</div>` : ''}${diff.map((d) => `<div class="text-xs mono" style="padding:3px 0;color:${d.isDelete ? 'var(--danger)' : 'var(--text-primary)'};">${d.isDelete ? '🗑️' : '✨'} ${esc(d.description)}</div>`).join('')}`;
+          box.innerHTML = `<div class="badge ${allWarns.length ? 'badge-amber' : 'badge-success'}" style="margin-bottom:8px;">Valid Patch · ${diff.length} ops${allWarns.length ? ` · ${allWarns.length} warning(s)` : ''}</div>${patch.summary ? `<div class="text-sm" style="margin-bottom:6px;">${esc(patch.summary)}</div>` : ''}${diff.map((d) => `<div class="text-xs mono" style="padding:3px 0;color:${d.isDelete ? 'var(--danger)' : 'var(--text-primary)'};">${d.isDelete ? '🗑️' : '✨'} ${esc(d.description)}${(d.warnings || []).map((w) => `<div style="color:var(--amber);padding-left:16px;">⚠️ ${esc(w)}</div>`).join('')}</div>`).join('')}`;
           applyBtn.classList.remove('hidden');
         } catch (err) { AppState.pendingPatch = null; applyBtn.classList.add('hidden'); box.innerHTML = `<div class="badge badge-danger">${esc(err.message)}</div>`; }
         break;

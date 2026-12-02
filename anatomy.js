@@ -488,7 +488,7 @@
     const exMap = Object.fromEntries(exercises.map((e) => [e.id, e]));
 
     for (const s of sets) {
-      if (s.setType === 'W') continue;
+      if (s.completed === false || s.setType === 'W') continue;
       const ex = exMap[s.exerciseId];
       if (!ex) continue;
       for (const m of (ex.primaryMuscles || [])) {
@@ -580,7 +580,7 @@
 
     let sets7 = 0, sets30 = 0, lastDate = null;
     for (const s of allSets) {
-      if (s.setType === 'W') continue;
+      if (s.completed === false || s.setType === 'W') continue;
       const w = primaryIds.has(s.exerciseId) ? 1 : (secondaryIds.has(s.exerciseId) ? 0.5 : 0);
       if (!w) continue;
       if (!lastDate || s.date > lastDate) lastDate = s.date;

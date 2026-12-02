@@ -1,28 +1,60 @@
 /* ==========================================================================
-   KineticOS — Zero-API Bi-Directional AI Bridge (APP_PATCH v3 + Data Extractor)
-   100% Database Command Parity + Custom Date/Scope Extraction Table & JSON
+   KineticOS — Zero-API Bi-Directional AI Bridge (APP_PATCH v4 + Handover Engine)
+   Full Database Brain: Coach Rolling Memory, 7d/30d Anatomical Heatmap Export,
+   ID-Complete Telemetry, Daily Log Prescription (prescribe_day) & Surgical Ops
    ========================================================================== */
 
 (function (global) {
   'use strict';
 
-  const PATCH_SCHEMA_DOC = `Return ONLY a valid JSON block matching KineticOS APP_PATCH v3:
+  const PATCH_SCHEMA_DOC = `Return ONLY a valid JSON block matching KineticOS APP_PATCH v4:
 {
-  "schema": "kineticos-patch-v3",
-  "summary": "Short description of changes",
+  "schema": "kineticos-patch-v4",
+  "summary": "Short human-readable summary of changes",
   "ops": [
+    {
+      "action": "prescribe_day",
+      "date": "YYYY-MM-DD",
+      "title": "Coach Plan: Lower Midline & Tendon Prep",
+      "directive": "3s eccentrics, dome right arch, 2 RIR cap.",
+      "clearExistingUncompleted": true,
+      "supersets": { "ex_m3": "A", "ex_m4": "A" },
+      "exercises": [
+        {
+          "exerciseId": "ex_th1",
+          "cue": "3s descent, dome right arch",
+          "sets": [
+            { "weight": 10, "reps": 8, "rir": 3, "setType": "W" },
+            { "weight": 12, "reps": 8, "rir": 2, "setType": "N" }
+          ]
+        }
+      ]
+    },
+    {
+      "action": "upsert_coach_memory",
+      "data": {
+        "summary": "Updated athlete status & progression block",
+        "currentFocus": "Building Front Squat to 14kg with zero pelvic shift",
+        "nextSessionDirective": "Thursday Lower Strength: 3x8 @ 12kg, then Saturday Match primers",
+        "notes": ["Right ankle stiffness resolved", "Keep Friday lat volume zero"]
+      }
+    },
+    { "action": "upsert_routine_day", "programId": "prog_dossier", "day": { "id": "day_new", "name": "Beach Conditioning", "dayHint": "Sat", "sortOrder": 7, "items": [{ "exerciseId": "ex_vb_approach", "mode": "predefined", "supersetGroup": null, "presetSets": [{ "reps": 5, "customVal": 312 }] }] } },
+    { "action": "delete_routine_day", "programId": "prog_dossier", "dayId": "day_old" },
+    { "action": "update_routine_item", "programId": "prog_dossier", "dayId": "rt_thu", "exerciseId": "ex_th1", "data": { "mode": "predefined", "presetSets": [{ "weight": 12, "reps": 8, "rir": 2 }, { "weight": 12, "reps": 8, "rir": 2 }] } },
+    { "action": "upsert_routine", "data": { "id": "prog_x", "name": "Program Name", "sortOrder": 2, "days": [] } },
+    { "action": "delete_routine", "id": "prog_old" },
+    { "action": "upsert_exercise", "data": { "id": "ex_new", "name": "...", "categoryId": "cat_upper", "defaultRestSec": 60, "unilateralMode": "bilateral", "customUnit": "cm", "tracking": { "weight": true, "reps": true, "band": false, "distance": false, "time": false, "durationMin": false, "hold": false, "breaths": false, "rir": true, "rpe": false, "custom": false }, "primaryMuscles": ["infraspinatus", "teres_minor"], "secondaryMuscles": ["lower_trap"], "dossier": { "target": "3x10", "setup": "...", "execution": "...", "why": "...", "whyNot": "...", "mistake": "..." } } },
+    { "action": "delete_exercise", "id": "ex_old" },
     { "action": "upsert_category", "data": { "id": "cat_x", "name": "...", "color": "#14B8A6", "sortOrder": 8 } },
     { "action": "delete_category", "id": "cat_x" },
-    { "action": "upsert_exercise", "data": { "id": "ex_new", "name": "...", "categoryId": "cat_upper", "defaultRestSec": 60, "unilateralMode": "bilateral", "tracking": { "weight": true, "reps": true, "band": false, "distance": false, "time": false, "hold": false, "breaths": false, "rir": true }, "primaryMuscles": ["infraspinatus", "teres_minor"], "secondaryMuscles": ["lower_trap"], "dossier": { "target": "3x10", "setup": "...", "execution": "...", "why": "...", "whyNot": "...", "mistake": "..." } } },
-    { "action": "delete_exercise", "id": "ex_old" },
-    { "action": "upsert_routine", "data": { "id": "prog_x", "name": "Upper/Lower Split", "sortOrder": 2, "days": [{ "id": "day_1", "name": "Upper A", "dayHint": "Mon", "sortOrder": 1, "items": [{ "exerciseId": "ex_t1", "mode": "predefined", "supersetGroup": null, "presetSets": [{ "weight": 5, "reps": 8, "rir": 2 }] }] }] } },
-    { "action": "delete_routine", "id": "prog_old" },
-    { "action": "log_sets", "date": "2026-11-30", "sets": [{ "exerciseId": "ex_t1", "weight": 5, "reps": 8, "rir": 2, "setType": "N", "qualityTags": ["Clean"] }] },
-    { "action": "update_set", "id": "set_id", "data": { "weight": 7.5, "reps": 8, "rir": 2 } },
-    { "action": "delete_set", "id": "set_id" },
-    { "action": "upsert_workout_session", "data": { "id": "sess_x", "date": "2026-11-30", "name": "Upper Strength", "startedAt": 1796045400000, "endedAt": 1796049000000, "durationSec": 3600, "rpe": 8, "note": "Strong session" } },
+    { "action": "log_sets", "date": "YYYY-MM-DD", "sets": [{ "exerciseId": "ex_t1", "weight": 5, "reps": 8, "rir": 2, "setType": "N", "qualityTags": ["Clean"] }] },
+    { "action": "update_set", "id": "set_exact_id", "data": { "weight": 7.5, "reps": 8, "rir": 2 } },
+    { "action": "delete_set", "id": "set_exact_id" },
+    { "action": "delete_sets_by_filter", "date": "YYYY-MM-DD", "exerciseId": "ex_optional" },
+    { "action": "upsert_workout_session", "data": { "id": "sess_x", "kind": "workout", "date": "YYYY-MM-DD", "name": "Upper Strength", "startedAt": 1796045400000, "endedAt": 1796049000000, "durationSec": 3600, "rpe": 8, "note": "..." } },
     { "action": "delete_workout_session", "id": "sess_x" },
-    { "action": "delete_workout_day", "date": "2026-11-30" },
+    { "action": "delete_workout_day", "date": "YYYY-MM-DD" },
     { "action": "assign_anatomy", "exerciseId": "ex_t5", "primaryMuscles": ["infraspinatus", "teres_minor"], "secondaryMuscles": ["deltoid_post"] },
     { "action": "upsert_phase", "data": { "id": "ph_1", "name": "...", "months": "...", "active": true, "objective": "...", "loadingNote": "...", "milestones": [{ "id": "ms_1", "label": "...", "done": false }] } },
     { "action": "delete_phase", "id": "ph_old" },
@@ -32,44 +64,36 @@
     { "action": "delete_quality_tag", "id": "qt_x" },
     { "action": "upsert_body_metric", "data": { "id": "bm_x", "name": "Right Biceps", "unit": "cm", "group": "Measurements", "goalDirection": "increase", "goalValue": 38, "sortOrder": 9 } },
     { "action": "delete_body_metric", "id": "bm_old" },
-    { "action": "log_body_entry", "data": { "metricId": "bm_bw", "date": "2026-11-30", "value": 72.5 } },
-    { "action": "delete_body_log", "id": "bl_id" },
-    { "action": "upsert_goal", "data": { "id": "goal_x", "exerciseId": "ex_t1", "metricType": "Max Reps", "targetValue": 15, "startDate": "2026-11-30", "endDate": "2027-02-01" } },
+    { "action": "log_body_entry", "data": { "metricId": "bm_bw", "date": "YYYY-MM-DD", "value": 72.5 } },
+    { "action": "delete_body_log", "id": "bl_exact_id" },
+    { "action": "upsert_goal", "data": { "id": "goal_x", "exerciseId": "ex_t1", "metricType": "Max Reps", "targetValue": 15, "startDate": "YYYY-MM-DD", "endDate": "YYYY-MM-DD" } },
     { "action": "delete_goal", "id": "goal_x" },
     { "action": "upsert_match_protocol", "data": { "id": "mp_volleyball", "name": "...", "ruleNote": "...", "preMatchSteps": [], "courtCues": [], "postDecompressionSec": 60, "postDecompressionNote": "..." } },
-    { "action": "delete_snapshot", "id": "snap_id" },
-    { "action": "clear_snapshots" },
     { "action": "update_ui_config", "data": { "anchorMode": "card", "accentColor": "#14B8A6" } }
   ]
 }`;
 
   const SAMPLE_TEST_PATCH = {
-    schema: 'kineticos-patch-v3',
-    summary: 'Sample Test: Adds a Push/Pull Mini Routine & logs Bodyweight',
+    schema: 'kineticos-patch-v4',
+    summary: 'Sample Test: Prescribes Today\'s Log with 2 exercises & updates Coach Memory',
     ops: [
       {
-        action: 'upsert_routine',
-        data: {
-          id: 'prog_sample_mini',
-          name: 'Quick Express Split (Sample)',
-          sortOrder: 5,
-          days: [
-            {
-              id: 'day_sample_upper',
-              name: 'Express Upper',
-              dayHint: 'Any',
-              sortOrder: 1,
-              items: [
-                { exerciseId: 'ex_t1', mode: 'predefined', supersetGroup: null, presetSets: [{ weight: 5, reps: 8, rir: 2 }, { weight: 5, reps: 8, rir: 2 }] },
-                { exerciseId: 'ex_t2', mode: 'copy_prev', supersetGroup: null, presetSets: [] }
-              ]
-            }
-          ]
-        }
+        action: 'prescribe_day',
+        date: new Date().toISOString().slice(0, 10),
+        title: 'Coach Plan: Upper Scapular & Cuff Primer',
+        directive: 'Keep traps depressed, 3s slow negatives, stop at 2 RIR.',
+        clearExistingUncompleted: true,
+        exercises: [
+          { exerciseId: 'ex_t1', sets: [{ weight: 5, reps: 8, rir: 2 }, { weight: 5, reps: 8, rir: 2 }] },
+          { exerciseId: 'ex_f1', sets: [{ bandId: 'band_red', reps: 12 }, { bandId: 'band_red', reps: 12 }] }
+        ]
       },
       {
-        action: 'log_body_entry',
-        data: { metricId: 'bm_bw', date: new Date().toISOString().slice(0, 10), value: 72.0 }
+        action: 'upsert_coach_memory',
+        data: {
+          currentFocus: 'Testing v4 Coach Daily Log Prescription engine',
+          nextSessionDirective: 'Complete prescribed Upper Scapular & Cuff Primer today'
+        }
       }
     ]
   };
@@ -79,20 +103,49 @@
     return new Date(ts).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' });
   }
 
+  // Compute 7d & 30d Anatomical Muscle/Tendon Load Map so AI sees full body heatmap telemetry
+  function computeAnatomyLoad(allSets, exMap) {
+    const d7 = new Date(); d7.setDate(d7.getDate() - 7);
+    const d30 = new Date(); d30.setDate(d30.getDate() - 30);
+    const iso7 = d7.toISOString().slice(0, 10);
+    const iso30 = d30.toISOString().slice(0, 10);
+
+    const load = {};
+    for (const s of allSets) {
+      if (s.completed === false || s.setType === 'W') continue;
+      const ex = exMap[s.exerciseId];
+      if (!ex) continue;
+      for (const m of (ex.primaryMuscles || [])) {
+        load[m] ||= { sets7d: 0, sets30d: 0 };
+        if (s.date >= iso7) load[m].sets7d += 1;
+        if (s.date >= iso30) load[m].sets30d += 1;
+      }
+      for (const m of (ex.secondaryMuscles || [])) {
+        load[m] ||= { sets7d: 0, sets30d: 0 };
+        if (s.date >= iso7) load[m].sets7d += 0.5;
+        if (s.date >= iso30) load[m].sets30d += 0.5;
+      }
+    }
+    return load;
+  }
+
   // ==========================================================================
-  // CUSTOM DATA EXTRACTION MATRIX (Table Rows + Markdown + CSV + Compact AI JSON)
+  // CUSTOM DATA EXTRACTION MATRIX (ID-Complete + Heatmap + Coach Memory)
   // ==========================================================================
-  async function extractData({ fromDate, toDate, includeSessions = true, includeSets = true, includeBody = true, includeGoals = false }) {
+  async function extractData({ fromDate, toDate, includeSessions = true, includeSets = true, includeBody = true, includeGoals = true }) {
     const db = global.DB.db;
-    const [allSets, allSessions, exercises, bands, bodyMetrics, allBodyLogs, goals, phases] = await Promise.all([
+    const [allSets, allSessions, exercises, categories, routines, bands, bodyMetrics, allBodyLogs, goals, phases, coachMemory] = await Promise.all([
       db.sets.toArray(),
       db.sessions.toArray(),
       db.exercises.toArray(),
+      db.categories.toArray(),
+      db.routines.toArray(),
       db.bands.toArray(),
       db.bodyMetrics.toArray(),
       db.bodyLogs.toArray(),
       db.goals.toArray(),
-      db.phases.toArray()
+      db.phases.toArray(),
+      global.DB.getCoachMemory()
     ]);
 
     const inRange = (d) => (!fromDate || d >= fromDate) && (!toDate || d <= toDate);
@@ -107,9 +160,9 @@
     const sessByDate = {};
     for (const s of sessions) (sessByDate[s.date] ||= []).push(s);
 
-    // Build structured table rows (grouped by Date + Exercise)
     const grouped = new Map();
     for (const s of sets) {
+      if (s.completed === false) continue;
       const key = `${s.date}__${s.exerciseId}`;
       if (!grouped.has(key)) grouped.set(key, { date: s.date, exerciseId: s.exerciseId, sets: [] });
       grouped.get(key).sets.push(s);
@@ -143,19 +196,12 @@
       const tags = [...new Set(g.sets.flatMap((s) => s.qualityTags || []))].join(', ') || '—';
 
       tableRows.push({
-        date: g.date,
-        sessionTime: timeWindow,
-        duration: durMin,
-        exercise: exName,
-        setsCount: g.sets.length,
-        setsDetail: setStrs.join(' | '),
-        topLoad: maxLoad > 0 ? `${maxLoad}kg` : '—',
-        avgRir,
-        tags
+        date: g.date, sessionTime: timeWindow, duration: durMin,
+        exercise: exName, setsCount: g.sets.length, setsDetail: setStrs.join(' | '),
+        topLoad: maxLoad > 0 ? `${maxLoad}kg` : '—', avgRir, tags
       });
     }
 
-    // Markdown Table
     const mdLines = [
       `### KineticOS Training Extract (${fromDate || 'Start'} → ${toDate || 'Now'})`,
       '',
@@ -172,7 +218,6 @@
       }
     }
 
-    // CSV
     const escCsv = (v) => {
       const s = String(v ?? '');
       return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
@@ -182,23 +227,43 @@
       ...tableRows.map((r) => [r.date, r.sessionTime, r.duration, r.exercise, r.setsCount, r.setsDetail, r.topLoad, r.avgRir, r.tags].map(escCsv).join(','))
     ];
 
-    // Compact AI JSON Prompt
     const activePhase = phases.find((p) => p.active) || null;
+    const anatomyHeatmap = computeAnatomyLoad(allSets, exMap);
+
     const jsonPayload = {
+      today: global.DB.todayISO(),
       range: { from: fromDate || 'all', to: toDate || 'all' },
-      activePhase: activePhase ? { name: activePhase.name, loadingNote: activePhase.loadingNote } : null,
-      sessions: sessions.map((s) => ({ date: s.date, name: s.name, start: fmtTime(s.startedAt), end: fmtTime(s.endedAt), min: Math.round((s.durationSec || 0) / 60), rpe: s.rpe, note: s.note })),
-      workoutTable: tableRows,
-      bodyLogs: bodyLogs.map((l) => ({ date: l.date, metric: bmMap[l.metricId]?.name || l.metricId, value: l.value, unit: bmMap[l.metricId]?.unit || '' })),
-      goals: includeGoals ? goals.map((g) => ({ ex: exMap[g.exerciseId]?.name || g.exerciseId, metric: g.metricType, target: g.targetValue, end: g.endDate })) : undefined
+      coachMemory,
+      activePhase: activePhase ? { id: activePhase.id, name: activePhase.name, loadingNote: activePhase.loadingNote } : null,
+      anatomyHeatmap7d30d: anatomyHeatmap,
+      sessions: sessions.map((s) => ({ id: s.id, kind: s.kind || 'workout', date: s.date, name: s.name, start: fmtTime(s.startedAt), end: fmtTime(s.endedAt), min: Math.round((s.durationSec || 0) / 60), rpe: s.rpe, note: s.note })),
+      exactSets: sets.map((s) => ({
+        id: s.id, date: s.date, exId: s.exerciseId, ex: exMap[s.exerciseId]?.name || s.exerciseId,
+        side: s.side || undefined, type: s.setType !== 'N' ? s.setType : undefined,
+        kg: s.weight ?? undefined, reps: s.reps ?? undefined, bandId: s.bandId || undefined,
+        dist: s.distance ?? undefined, min: s.durationMin ?? undefined, hold: s.holdSec ?? undefined,
+        br: s.breaths ?? undefined, custom: s.customVal ?? undefined,
+        rir: s.rir ?? undefined, rpe: s.rpe ?? undefined, tags: s.qualityTags?.length ? s.qualityTags : undefined,
+        done: s.completed !== false
+      })),
+      bodyLogs: bodyLogs.map((l) => ({ id: l.id, date: l.date, metricId: l.metricId, metric: bmMap[l.metricId]?.name || l.metricId, value: l.value, unit: bmMap[l.metricId]?.unit || '' })),
+      goals: includeGoals ? goals : undefined,
+      idLookup: {
+        categories: categories.map((c) => ({ id: c.id, name: c.name })),
+        bands: bands.map((b) => ({ id: b.id, name: b.name, kg: b.kgEstimate })),
+        bodyMetrics: bodyMetrics.map((m) => ({ id: m.id, name: m.name, unit: m.unit })),
+        exercises: exercises.map((e) => ({ id: e.id, name: e.name, cat: e.categoryId, mode: e.unilateralMode })),
+        routines: routines.map((r) => ({ id: r.id, name: r.name, days: (r.days || []).map((d) => ({ id: d.id, name: d.name })) }))
+      }
     };
 
-    const aiPrompt = `Analyze my KineticOS training extract (${fromDate || 'start'} to ${toDate || 'now'}). Identify progression, volume/recovery balance, unilateral symmetry, form flags, and suggest concrete next steps. If you recommend database changes, output a KineticOS APP_PATCH v3 JSON block.\n\n${PATCH_SCHEMA_DOC}\n\nEXTRACT:\n${JSON.stringify(jsonPayload, null, 2)}`;
+    const aiPrompt = `KINETICOS COACH HANDOVER & TELEMETRY (${fromDate || 'start'} to ${toDate || 'now'}):\nReview my Coach Rolling Memory, 7d/30d Anatomical Heatmap Load, recent sessions/sets (with exact row IDs), and body/jump progression. Respond with your coaching analysis AND a ready-to-paste \`kineticos-patch-v4\` JSON block (including \`prescribe_day\` for my next workout and \`upsert_coach_memory\` so continuity stays intact).\n\n${PATCH_SCHEMA_DOC}\n\nSTATE & TELEMETRY:\n${JSON.stringify(jsonPayload, null, 2)}`;
 
     return { tableRows, bodyLogs, markdown: mdLines.join('\n'), csv: csvLines.join('\n'), aiPrompt, jsonPayload };
   }
 
-  async function buildAuditBundle(days = 14) {
+  // One-Tap 14-Day Handover Packet for any new chat
+  async function buildHandoverPacket(days = 14) {
     const toDate = global.DB.todayISO();
     const d = new Date();
     d.setDate(d.getDate() - days);
@@ -207,27 +272,16 @@
     return res.aiPrompt;
   }
 
+  async function buildAuditBundle(days = 14) {
+    return buildHandoverPacket(days);
+  }
+
   async function buildProgramBuilderBundle() {
-    const [categories, exercises, routines, bands, phases, bodyMetrics] = await Promise.all([
-      global.DB.db.categories.toArray(),
-      global.DB.db.exercises.toArray(),
-      global.DB.db.routines.toArray(),
-      global.DB.db.bands.toArray(),
-      global.DB.db.phases.toArray(),
-      global.DB.db.bodyMetrics.toArray()
-    ]);
+    return buildHandoverPacket(30);
+  }
 
-    const summary = {
-      categories: categories.map((c) => ({ id: c.id, name: c.name })),
-      bands: bands.map((b) => ({ id: b.id, name: b.name, kgEstimate: b.kgEstimate })),
-      bodyMetrics: bodyMetrics.map((m) => ({ id: m.id, name: m.name, unit: m.unit })),
-      exercises: exercises.map((e) => ({ id: e.id, name: e.name, categoryId: e.categoryId, primaryMuscles: e.primaryMuscles })),
-      routines,
-      phases: phases.map((p) => ({ id: p.id, name: p.name, active: p.active })),
-      validAnatomicalIds: global.AnatomyAtlas ? global.AnatomyAtlas.STRUCTURES.map((s) => s.id) : []
-    };
-
-    return `I want to update my KineticOS workout database. Below is my current library, 2-level routines, bands, metrics, and valid anatomical atlas IDs. Based on my next instruction, generate a KineticOS APP_PATCH v3 JSON block.\n\n${PATCH_SCHEMA_DOC}\n\nCURRENT DATABASE STATE:\n${JSON.stringify(summary, null, 2)}`;
+  async function buildSystemManual() {
+    return buildHandoverPacket(14);
   }
 
   function parsePatchInput(rawText) {
@@ -237,24 +291,45 @@
     if (fenceMatch) cleaned = fenceMatch[1].trim();
 
     const parsed = JSON.parse(cleaned);
-    if (!['kineticos-patch-v1', 'kineticos-patch-v2', 'kineticos-patch-v3'].includes(parsed.schema) || !Array.isArray(parsed.ops)) {
-      throw new Error('JSON must have "schema": "kineticos-patch-v3" (or v1/v2) and an "ops" array.');
+    if (!['kineticos-patch-v1', 'kineticos-patch-v2', 'kineticos-patch-v3', 'kineticos-patch-v4'].includes(parsed.schema) || !Array.isArray(parsed.ops)) {
+      throw new Error('JSON must have "schema": "kineticos-patch-v4" (or v1–v3) and an "ops" array.');
     }
     if (!parsed.ops.length) throw new Error('The "ops" array is empty.');
     return parsed;
   }
 
-  function previewPatch(patch) {
+  async function previewPatch(patch) {
+    const db = global.DB.db;
+    const [exList, catList, progList, bmList, bandList] = await Promise.all([
+      db.exercises.toArray(),
+      db.categories.toArray(),
+      db.routines.toArray(),
+      db.bodyMetrics.toArray(),
+      db.bands.toArray()
+    ]);
+
+    const knownEx = new Set(exList.map((e) => e.id));
+    const knownCat = new Set(catList.map((c) => c.id));
+    const knownProg = new Set(progList.map((p) => p.id));
+    const knownBm = new Set(bmList.map((m) => m.id));
+    const knownBand = new Set(bandList.map((b) => b.id));
+
     const labels = {
+      prescribe_day: (op) => `Prescribe Daily Log (${op.date || 'Today'}): "${op.title || 'Coach Plan'}" (${(op.exercises || []).length} exercises)`,
+      upsert_coach_memory: () => `Update Coach Rolling Memory`,
+      upsert_routine_day: (op) => `Upsert Routine Day: "${op.day?.name || op.day?.id}" in ${op.programId}`,
+      delete_routine_day: (op) => `Delete Routine Day: ${op.dayId} from ${op.programId}`,
+      update_routine_item: (op) => `Update Routine Item: ${op.exerciseId} in ${op.dayId}`,
       upsert_category: (op) => `Category: ${op.data?.name || op.data?.id}`,
       delete_category: (op) => `Delete Category: ${op.id}`,
       upsert_exercise: (op) => `Exercise: ${op.data?.name || op.data?.id}`,
       delete_exercise: (op) => `Delete Exercise: ${op.id}`,
-      upsert_routine: (op) => `Routine: ${op.data?.name || op.data?.id} (${op.data?.days ? op.data.days.length + ' days' : (op.data?.items?.length || 0) + ' drills'})`,
+      upsert_routine: (op) => `Routine: ${op.data?.name || op.data?.id}`,
       delete_routine: (op) => `Delete Routine: ${op.id}`,
       log_sets: (op) => `Log ${op.sets?.length || 0} Sets on ${op.date || 'Today'}`,
       update_set: (op) => `Update Set: ${op.id}`,
       delete_set: (op) => `Delete Set: ${op.id}`,
+      delete_sets_by_filter: (op) => `Clear Sets on ${op.date} ${op.exerciseId ? `for ${op.exerciseId}` : '(all)'}`,
       upsert_workout_session: (op) => `Session: ${op.data?.name || op.data?.date}`,
       delete_workout_session: (op) => `Delete Session: ${op.id}`,
       delete_workout_day: (op) => `Clear Workout Day: ${op.date}`,
@@ -277,11 +352,52 @@
       update_ui_config: (op) => `UI Config Update (${Object.keys(op.data || {}).join(', ')})`
     };
 
-    return patch.ops.map((op, idx) => {
+    const results = [];
+    for (let idx = 0; idx < patch.ops.length; idx++) {
+      const op = patch.ops[idx];
+      const warnings = [];
+
+      // Track newly created IDs earlier in the same patch
+      if (op.action === 'upsert_category' && op.data?.id) knownCat.add(op.data.id);
+      if (op.action === 'upsert_exercise' && op.data?.id) {
+        knownEx.add(op.data.id);
+        if (op.data.categoryId && !knownCat.has(op.data.categoryId)) warnings.push(`Unknown categoryId: ${op.data.categoryId}`);
+      }
+      if (op.action === 'upsert_routine' && op.data?.id) knownProg.add(op.data.id);
+      if (op.action === 'upsert_body_metric' && op.data?.id) knownBm.add(op.data.id);
+      if (op.action === 'upsert_band' && op.data?.id) knownBand.add(op.data.id);
+
+      if (op.action === 'prescribe_day') {
+        for (const item of (op.exercises || [])) {
+          if (item.exerciseId && !knownEx.has(item.exerciseId)) warnings.push(`Unknown exerciseId: ${item.exerciseId}`);
+          for (const s of (item.sets || [])) {
+            if (s.bandId && !knownBand.has(s.bandId)) warnings.push(`Unknown bandId: ${s.bandId}`);
+          }
+        }
+      } else if (op.action === 'log_sets') {
+        for (const s of (op.sets || [])) {
+          if (s.exerciseId && !knownEx.has(s.exerciseId)) warnings.push(`Unknown exerciseId: ${s.exerciseId}`);
+          if (s.bandId && !knownBand.has(s.bandId)) warnings.push(`Unknown bandId: ${s.bandId}`);
+        }
+      } else if (op.action === 'log_body_entry' && op.data?.metricId && !knownBm.has(op.data.metricId)) {
+        warnings.push(`Unknown metricId: ${op.data.metricId}`);
+      } else if (['upsert_routine_day', 'delete_routine_day', 'update_routine_item'].includes(op.action)) {
+        if (op.programId && !knownProg.has(op.programId)) warnings.push(`Unknown programId: ${op.programId}`);
+        if (op.exerciseId && !knownEx.has(op.exerciseId)) warnings.push(`Unknown exerciseId: ${op.exerciseId}`);
+      }
+
       const fn = labels[op.action];
       const isDelete = op.action.startsWith('delete_') || op.action === 'clear_snapshots';
-      return { index: idx, action: op.action, isDelete, valid: Boolean(fn), description: fn ? fn(op) : `Unknown action: ${op.action}` };
-    });
+      results.push({
+        index: idx,
+        action: op.action,
+        isDelete,
+        valid: Boolean(fn),
+        warnings,
+        description: fn ? fn(op) : `Unknown action: ${op.action}`
+      });
+    }
+    return results;
   }
 
   async function applyPatch(patch) {
@@ -291,6 +407,105 @@
     let appliedCount = 0;
     for (const op of patch.ops) {
       switch (op.action) {
+        case 'prescribe_day': {
+          const date = op.date || global.DB.todayISO();
+          const curW = (await db.workouts.get(date)) || { date, comment: '', anchorMorning: {}, anchorPre: {}, matchChecks: {}, exerciseOrder: [], supersets: {} };
+          if (op.clearExistingUncompleted !== false) {
+            const allDaySets = await db.sets.where('date').equals(date).toArray();
+            const oldUncomp = allDaySets.filter((s) => !s.completed && !s.sessionId);
+            if (oldUncomp.length) await db.sets.bulkDelete(oldUncomp.map((s) => s.id));
+            // Preserve exerciseOrder for already-completed/session-locked sets on this date
+            const keptIds = new Set(allDaySets.filter((s) => s.completed || s.sessionId).map((s) => s.exerciseId));
+            curW.exerciseOrder = (curW.exerciseOrder || []).filter((id) => keptIds.has(id));
+          }
+          curW.prescription = {
+            title: op.title || 'Coach Prescribed Plan',
+            directive: op.directive || '',
+            prescribedAt: Date.now(),
+            completed: false
+          };
+          curW.exerciseCues = curW.exerciseCues || {};
+          if (op.supersets) curW.supersets = { ...(curW.supersets || {}), ...op.supersets };
+
+          let sortIdx = (await db.sets.where('date').equals(date).toArray()).length;
+          for (const item of (op.exercises || [])) {
+            if (!item.exerciseId) continue;
+            if (item.cue) curW.exerciseCues[item.exerciseId] = item.cue;
+            if (!curW.exerciseOrder.includes(item.exerciseId)) curW.exerciseOrder.push(item.exerciseId);
+            const setList = Array.isArray(item.sets) && item.sets.length ? item.sets : [{}];
+            for (const s of setList) {
+              sortIdx++;
+              await db.sets.put({
+                id: global.DB.uid('set'),
+                date,
+                exerciseId: item.exerciseId,
+                sortOrder: sortIdx,
+                setType: s.setType || 'N',
+                side: s.side || null,
+                weight: s.weight ?? null,
+                reps: s.reps ?? null,
+                bandId: s.bandId || null,
+                distance: s.distance ?? null,
+                timeSec: s.timeSec ?? null,
+                durationMin: s.durationMin ?? null,
+                holdSec: s.holdSec ?? null,
+                breaths: s.breaths ?? null,
+                rir: s.rir ?? null,
+                rpe: s.rpe ?? null,
+                customVal: s.customVal ?? null,
+                qualityTags: s.qualityTags || [],
+                comment: s.comment || '',
+                completed: false
+              });
+            }
+          }
+          await db.workouts.put(curW);
+          appliedCount++;
+          break;
+        }
+        case 'upsert_coach_memory':
+          if (op.data) { await global.DB.saveCoachMemory(op.data); appliedCount++; }
+          break;
+        case 'upsert_routine_day': {
+          if (op.programId && op.day?.id) {
+            const prog = await db.routines.get(op.programId);
+            if (prog) {
+              prog.days = prog.days || [];
+              const idx = prog.days.findIndex((d) => d.id === op.day.id);
+              if (idx >= 0) prog.days[idx] = { ...prog.days[idx], ...op.day };
+              else prog.days.push(op.day);
+              await db.routines.put(prog);
+              appliedCount++;
+            }
+          }
+          break;
+        }
+        case 'delete_routine_day': {
+          if (op.programId && op.dayId) {
+            const prog = await db.routines.get(op.programId);
+            if (prog && Array.isArray(prog.days)) {
+              prog.days = prog.days.filter((d) => d.id !== op.dayId);
+              await db.routines.put(prog);
+              appliedCount++;
+            }
+          }
+          break;
+        }
+        case 'update_routine_item': {
+          if (op.programId && op.dayId && op.exerciseId && op.data) {
+            const prog = await db.routines.get(op.programId);
+            const day = prog?.days?.find((d) => d.id === op.dayId);
+            if (day) {
+              day.items = day.items || [];
+              const idx = day.items.findIndex((it) => it.exerciseId === op.exerciseId);
+              if (idx >= 0) day.items[idx] = { ...day.items[idx], ...op.data };
+              else day.items.push({ exerciseId: op.exerciseId, mode: 'predefined', supersetGroup: null, presetSets: [], ...op.data });
+              await db.routines.put(prog);
+              appliedCount++;
+            }
+          }
+          break;
+        }
         case 'upsert_category': if (op.data?.id) { await db.categories.put(op.data); appliedCount++; } break;
         case 'delete_category': if (op.id) { await db.categories.delete(op.id); appliedCount++; } break;
         case 'upsert_exercise':
@@ -298,16 +513,15 @@
             const existing = await db.exercises.get(op.data.id);
             await db.exercises.put({
               isFavorite: false, weightIncrement: 2.5, defaultRestSec: 60,
-              unilateralMode: 'bilateral', primaryMuscles: [], secondaryMuscles: [],
+              unilateralMode: 'bilateral', customUnit: 'cm', primaryMuscles: [], secondaryMuscles: [],
               dossier: {}, media: null, ...(existing || {}), ...op.data
             });
             appliedCount++;
           }
           break;
-        case 'delete_exercise': if (op.id) { await db.exercises.delete(op.id); appliedCount++; } break;
+        case 'delete_exercise': if (op.id) { await global.DB.deleteExerciseClean(op.id); appliedCount++; } break;
         case 'upsert_routine':
           if (op.data?.id) {
-            // Normalize legacy flat routine into 2-level if needed
             const rt = Array.isArray(op.data.days) ? op.data : {
               id: op.data.id, name: op.data.name, sortOrder: op.data.sortOrder || 99,
               days: [{ id: global.DB.uid('day'), name: op.data.name, dayHint: op.data.dayHint || '', sortOrder: 1, items: op.data.items || [] }]
@@ -333,6 +547,14 @@
         }
         case 'update_set': if (op.id && op.data) { await db.sets.update(op.id, op.data); appliedCount++; } break;
         case 'delete_set': if (op.id) { await db.sets.delete(op.id); appliedCount++; } break;
+        case 'delete_sets_by_filter': {
+          if (op.date) {
+            const ds = (await db.sets.where('date').equals(op.date).toArray()).filter((s) => !op.exerciseId || s.exerciseId === op.exerciseId);
+            if (ds.length) await db.sets.bulkDelete(ds.map((x) => x.id));
+            appliedCount++;
+          }
+          break;
+        }
         case 'upsert_workout_session': if (op.data?.id) { await db.sessions.put(op.data); appliedCount++; } break;
         case 'delete_workout_session': if (op.id) { await db.sessions.delete(op.id); appliedCount++; } break;
         case 'delete_workout_day':
@@ -384,46 +606,11 @@
     return { appliedCount, snapshotId: snap.id };
   }
 
-
-  // Standalone System Manual for ANY brand-new AI chat (zero codebase knowledge needed)
-  async function buildSystemManual() {
-    const [categories, exercises, routines, bands, bodyMetrics, phases] = await Promise.all([
-      global.DB.db.categories.toArray(),
-      global.DB.db.exercises.toArray(),
-      global.DB.db.routines.toArray(),
-      global.DB.db.bands.toArray(),
-      global.DB.db.bodyMetrics.toArray(),
-      global.DB.db.phases.toArray()
-    ]);
-
-    const lookup = {
-      categories: categories.map((c) => ({ id: c.id, name: c.name })),
-      bands: bands.map((b) => ({ id: b.id, name: b.name, kgEstimate: b.kgEstimate })),
-      bodyMetrics: bodyMetrics.map((m) => ({ id: m.id, name: m.name, unit: m.unit })),
-      exercises: exercises.map((e) => ({ id: e.id, name: e.name, categoryId: e.categoryId, mode: e.unilateralMode })),
-      routines: routines.map((r) => ({ id: r.id, name: r.name, days: (r.days || []).map((d) => ({ id: d.id, name: d.name })) })),
-      phases: phases.map((p) => ({ id: p.id, name: p.name, active: p.active })),
-      validAnatomicalIds: global.AnatomyAtlas ? global.AnatomyAtlas.STRUCTURES.map((s) => s.id) : []
-    };
-
-    return `You are operating my KineticOS offline workout & athletic tracking database via its Inbound AI Command Console.
-RULES:
-1. Whenever I ask you to add, edit, or delete exercises, routines, workouts, sets, body measurements, goals, or anatomy links, reply with a valid JSON code block matching the schema below.
-2. Always reuse existing IDs from the LIVE ID LOOKUP MAP below when modifying existing items; invent clean snake_case IDs for new items.
-3. Tracking fields supported on exercises/sets: weight (kg), reps, bandId, distance (m), timeSec (s), durationMin (min), holdSec (s), breaths, rir, rpe (1-10), customVal + customUnit (e.g. cm, km), side ("L"|"R"), setType ("N"|"W"|"D"|"F").
-
-${PATCH_SCHEMA_DOC}
-
-LIVE ID LOOKUP MAP:
-${JSON.stringify(lookup, null, 2)}
-
-Confirm you understand the KineticOS protocol and await my instructions.`;
-  }
-
   global.AIBridge = {
     PATCH_SCHEMA_DOC,
     SAMPLE_TEST_PATCH,
     extractData,
+    buildHandoverPacket,
     buildAuditBundle,
     buildProgramBuilderBundle,
     buildSystemManual,

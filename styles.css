@@ -1447,3 +1447,30 @@ body.live-mode-active .fab-cluster {
   font-size: 13.5px;
   color: var(--accent);
 }
+
+/* ==========================================================================
+   V4.1 UPGRADES: Calendar Planned Days, Live Exercise Cues, Patch Warnings
+   ========================================================================== */
+.cal-cell.has-plan {
+  border-style: dashed;
+  border-color: var(--amber);
+  background: rgba(245, 158, 11, 0.08);
+}
+
+.cal-plan-pill {
+  font-size: 9px;
+  font-weight: 700;
+  color: var(--amber);
+  background: rgba(245, 158, 11, 0.16);
+  border-radius: 4px;
+  padding: 1px 4px;
+  align-self: flex-end;
+}
+
+.live-ex-cue {
+  padding: 6px 12px;
+  background: rgba(20, 184, 166, 0.09);
+  border-bottom: 1px solid rgba(20, 184, 166, 0.2);
+  font-size: 12px;
+  color: var(--accent);
+}

@@ -1163,6 +1163,28 @@
     await touchModified();
   }
 
+
+  const DEFAULT_COACH_MEMORY = {
+    updatedAt: null,
+    summary: 'Initial baseline: 12-Month Neuromuscular Realignment & Volleyball Transition.',
+    currentFocus: 'Right foot arch stability, scapular upward rotation, and controlled eccentric loading.',
+    nextSessionDirective: 'Follow active routine day; keep 2 RIR cap on heavy lifts and log quality tags.',
+    notes: []
+  };
+
+  async function getCoachMemory() {
+    const rec = await db.meta.get('coachMemory');
+    return rec ? { ...DEFAULT_COACH_MEMORY, ...rec.value } : { ...DEFAULT_COACH_MEMORY };
+  }
+
+  async function saveCoachMemory(patch) {
+    const cur = await getCoachMemory();
+    const next = { ...cur, ...patch, updatedAt: new Date().toISOString() };
+    await db.meta.put({ key: 'coachMemory', value: next });
+    await touchModified();
+    return next;
+  }
+
   async function touchModified() {
     const now = Date.now();
     await db.meta.put({ key: 'lastModified', value: now });
@@ -1272,11 +1294,13 @@
     const headers = [
       'Date', 'Exercise', 'Category', 'Side', 'Set Type',
       'Weight (kg)', 'Reps', 'Band', 'Distance (m)', 'Time (s)',
-      'Hold (s)', 'Breaths', 'RIR', 'Quality Tags', 'Comment'
+      'Duration (min)', 'Hold (s)', 'Breaths', 'Custom Measure',
+      'RIR', 'RPE', 'Quality Tags', 'Comment'
     ];
     const rows = [headers.join(',')];
 
     for (const s of sets) {
+      if (s.completed === false) continue;
       const ex = exMap[s.exerciseId];
       const cat = ex ? catMap[ex.categoryId] : null;
       const band = s.bandId ? bandMap[s.bandId] : null;
@@ -1291,9 +1315,12 @@
         band ? `${band.name} (${band.kgEstimate}kg)` : '',
         s.distance ?? '',
         s.timeSec ?? '',
+        s.durationMin ?? '',
         s.holdSec ?? '',
         s.breaths ?? '',
+        s.customVal != null ? `${s.customVal}${ex?.customUnit || ''}` : '',
         s.rir ?? '',
+        s.rpe ?? '',
         (s.qualityTags || []).join('; '),
         s.comment || ''
       ].map(esc).join(','));
@@ -1421,6 +1448,8 @@
     clearSnapshots,
     renameSnapshot,
     migrateRoutinesToTwoLevel,
-    deleteExerciseClean
+    deleteExerciseClean,
+    getCoachMemory,
+    saveCoachMemory
   };
 })(window);
