@@ -52,7 +52,14 @@
     extractFrom: '',
     extractTo: '',
     lastExtract: null,
-    pendingPatch: null
+    pendingPatch: null,
+    guidedFlow: {
+      activeSetId: null,
+      awaitingCheckSetId: null
+    },
+    exDbSearch: '',
+    exDbCategory: '',
+    exDbSort: 'name'
   };
 
   // ==========================================================================
@@ -586,6 +593,53 @@
     return w;
   }
 
+  function isTimedExercise(ex, sampleSet = null) {
+    if (!ex) return false;
+    const t = ex.tracking || {};
+    return Boolean(t.hold || t.time || t.breaths || ex.timerPreset || sampleSet?.holdSec || sampleSet?.timeSec);
+  }
+
+  async function startGuidedSetForEx(exId, targetSetId = null) {
+    const [ex, daySets] = await Promise.all([
+      global.DB.db.exercises.get(exId),
+      global.DB.db.sets.where('date').equals(AppState.currentDate).sortBy('sortOrder')
+    ]);
+    if (!ex) return;
+    const sessId = AppState.activeWorkout.running ? AppState.activeWorkout.sessionId : null;
+    const exSets = daySets.filter((s) => s.exerciseId === exId && (!sessId || !s.sessionId || s.sessionId === sessId));
+    const target = targetSetId
+      ? exSets.find((s) => s.id === targetSetId)
+      : (exSets.find((s) => !s.completed) || exSets[0]);
+
+    if (!target) {
+      toast('Add a set first');
+      return;
+    }
+
+    const setIdx = exSets.findIndex((s) => s.id === target.id) + 1;
+    const workSec = Number(target.holdSec) || Number(target.timeSec) || Number(ex.timerPreset?.phases?.[ex.timerPreset.phases.length - 1]?.sec) || 30;
+    const useMultiPhase = Boolean(ex.timerPreset && (ex.timerPreset.mode === 'breathing' || ex.timerPreset.mode === 'interval' || ex.timerPreset.mode === 'tempo'));
+
+    AppState.guidedFlow.activeSetId = target.id;
+    AppState.guidedFlow.awaitingCheckSetId = null;
+    await renderDailyLog();
+
+    global.TimerEngine.startGuidedSet({
+      title: ex.name,
+      workSec,
+      prepSec: 5,
+      timerPreset: useMultiPhase ? ex.timerPreset : null,
+      setIndex: setIdx,
+      totalSets: exSets.length,
+      onWorkDone: async () => {
+        AppState.guidedFlow.activeSetId = null;
+        AppState.guidedFlow.awaitingCheckSetId = target.id;
+        await renderDailyLog();
+        toast(`Set ${setIdx} done! Tap ✓ when ready for rest`, 3800);
+      }
+    });
+  }
+
   async function renderLiveFocusView(workout, sets, exMap, catMap, bandMap) {
     const container = document.getElementById('live-focus-container');
     const std = document.getElementById('standard-log-container');
@@ -650,16 +704,22 @@
           </div>
         `;
 
+        const isAwaiting = AppState.guidedFlow.awaitingCheckSetId === s.id;
+        const isGuidedAct = AppState.guidedFlow.activeSetId === s.id;
+        const timedEx = isTimedExercise(ex, s);
         return `
-          <div class="live-set-row ${s.completed ? 'completed' : ''}">
+          <div class="live-set-row ${s.completed ? 'completed' : ''} ${isAwaiting ? 'awaiting-check' : ''} ${isGuidedAct ? 'guided-active' : ''}">
             <div class="live-set-top">
               <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                 <span class="set-num mono type-${s.setType || 'N'}">${(s.setType && s.setType !== 'N') ? s.setType : (idx + 1)}</span>
                 ${ex.unilateralMode === 'split_lr' ? `<button class="badge badge-info" style="border:none;cursor:pointer;" data-action="inline-toggle-side" data-set-id="${s.id}">${s.side || 'R'}</button>` : ''}
+                ${isAwaiting ? `<span class="badge badge-amber">Done · Tap ✓</span>` : ''}
+                ${isGuidedAct ? `<span class="badge badge-info">Running...</span>` : ''}
                 ${prev ? `<button type="button" class="prev-ghost-pill mono" data-action="copy-ghost-set" data-set-id="${s.id}" data-prev-w="${prev.weight ?? ''}" data-prev-r="${prev.reps ?? ''}" data-prev-h="${prev.holdSec ?? ''}" data-prev-b="${prev.bandId ?? ''}" data-prev-d="${prev.distance ?? ''}" data-prev-c="${prev.customVal ?? ''}">Prev: ${esc(formatSetBrief(prev, bandMap, ex))}</button>` : ''}
                 ${deltaHTML}
               </div>
               <div style="display:flex;align-items:center;gap:6px;">
+                ${timedEx && !s.completed ? `<button class="icon-btn xs" style="color:var(--accent);" data-action="start-guided-set" data-ex-id="${exId}" data-set-id="${s.id}" title="Run Guided Timer (5s Prep + Work)"><i data-lucide="play"></i></button>` : ''}
                 <button class="icon-btn xs" data-action="edit-set" data-set-id="${s.id}" data-ex-id="${exId}" title="Tags, Type & Comment"><i data-lucide="more-horizontal"></i></button>
                 <button class="set-check ${s.completed ? 'checked' : ''}" data-action="toggle-set-complete" data-set-id="${s.id}" data-ex-id="${exId}"><i data-lucide="check" style="width:14px;height:14px;"></i></button>
               </div>
@@ -689,8 +749,7 @@
               <span class="ex-name">${esc(ex.name)}</span>
             </div>
             <div class="ex-card-actions">
-              ${ex.timerPreset ? `<button class="icon-btn sm" data-action="run-ex-timer" data-ex-id="${exId}" title="Active Drill Timer"><i data-lucide="timer"></i></button>` : ''}
-              <button class="icon-btn sm" data-action="start-rest-for-ex" data-ex-id="${exId}" title="Rest ${ex.defaultRestSec || 60}s"><i data-lucide="coffee"></i></button>
+              ${isTimedExercise(ex, exSets[0]) && exSets.some((x) => !x.completed) ? `<button class="guided-start-btn" data-action="start-guided-set" data-ex-id="${exId}" title="Start Guided Flow (5s Prep → Work → Rest)"><i data-lucide="play" style="width:12px;height:12px;"></i> Start</button>` : ''}
               <button class="icon-btn sm" data-action="open-dossier-card" data-ex-id="${exId}"><i data-lucide="info"></i></button>
               <button class="icon-btn sm" data-action="open-ex-card-menu" data-ex-id="${exId}"><i data-lucide="more-horizontal"></i></button>
             </div>
@@ -1456,6 +1515,7 @@
 
     const parseList = (v) => (v || '').split(',').map((s) => s.trim()).filter(Boolean);
     await global.DB.db.exercises.put({
+      createdAt: existing?.createdAt || Date.now(),
       ...(existing || {}), id: exId, name, categoryId: fd.get('categoryId'),
       unilateralMode: fd.get('unilateralMode') || 'bilateral',
       defaultRestSec: Number(fd.get('defaultRestSec')) || 60,
@@ -1546,21 +1606,58 @@
         ` : '<div class="empty-state"><p>Create your first Routine above.</p></div>'}
       `;
     } else if (sub === 'exercises-db') {
-      const [exercises, categories] = await Promise.all([global.DB.db.exercises.orderBy('name').toArray(), global.DB.db.categories.toArray()]);
+      const [allEx, categories] = await Promise.all([
+        global.DB.db.exercises.toArray(),
+        global.DB.db.categories.orderBy('sortOrder').toArray()
+      ]);
       const catMap = Object.fromEntries(categories.map((c) => [c.id, c]));
+      const structMap = global.AnatomyAtlas ? global.AnatomyAtlas.STRUCT_MAP : {};
+
+      let filtered = allEx.filter((ex) => !AppState.exDbCategory || ex.categoryId === AppState.exDbCategory);
+      const sortMode = AppState.exDbSort || 'name';
+      filtered.sort((a, b) => {
+        if (sortMode === 'category') {
+          const ca = (catMap[a.categoryId]?.name || '').localeCompare(catMap[b.categoryId]?.name || '');
+          return ca !== 0 ? ca : a.name.localeCompare(b.name);
+        }
+        if (sortMode === 'recent') return (b.lastUsed || '').localeCompare(a.lastUsed || '') || a.name.localeCompare(b.name);
+        if (sortMode === 'newest') return (b.createdAt || 0) - (a.createdAt || 0) || a.name.localeCompare(b.name);
+        if (sortMode === 'favorites') return (b.isFavorite ? 1 : 0) - (a.isFavorite ? 1 : 0) || a.name.localeCompare(b.name);
+        return a.name.localeCompare(b.name);
+      });
+
+      const qLower = (AppState.exDbSearch || '').toLowerCase();
+
       vp.innerHTML = `
-        <div style="display:flex;gap:8px;margin-bottom:12px;">
-          <div class="search-box"><i data-lucide="search"></i><input type="text" id="ex-db-search" placeholder="Search exercises..." /></div>
+        <div style="display:flex;gap:8px;margin-bottom:8px;">
+          <div class="search-box"><i data-lucide="search"></i><input type="text" id="ex-db-search" value="${esc(AppState.exDbSearch || '')}" placeholder="Search name, category, or muscle (e.g. achilles, cuff)..." /></div>
           <button class="btn btn-primary" data-action="open-exercise-editor"><i data-lucide="plus"></i> New</button>
         </div>
+        <div class="ex-filter-bar">
+          <select id="ex-db-cat-filter" class="select">
+            <option value="">All Categories (${allEx.length})</option>
+            ${categories.map((c) => `<option value="${c.id}" ${AppState.exDbCategory === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}
+          </select>
+          <select id="ex-db-sort-select" class="select">
+            <option value="name" ${sortMode === 'name' ? 'selected' : ''}>Sort: Name (A–Z)</option>
+            <option value="category" ${sortMode === 'category' ? 'selected' : ''}>Sort: Category</option>
+            <option value="recent" ${sortMode === 'recent' ? 'selected' : ''}>Sort: Recently Used</option>
+            <option value="newest" ${sortMode === 'newest' ? 'selected' : ''}>Sort: Newest Created</option>
+            <option value="favorites" ${sortMode === 'favorites' ? 'selected' : ''}>Sort: Favorites First</option>
+          </select>
+        </div>
         <div>
-          ${exercises.map((ex) => {
+          ${filtered.map((ex) => {
             const cat = catMap[ex.categoryId];
+            const muscleNames = [...(ex.primaryMuscles || []), ...(ex.secondaryMuscles || [])]
+              .map((m) => (structMap[m]?.name || m)).join(' ');
+            const searchBlob = `${ex.name} ${cat ? cat.name : ''} ${muscleNames}`.toLowerCase();
+            const isHidden = qLower && !searchBlob.includes(qLower);
             return `
-              <div class="card ex-db-item" data-search="${esc(ex.name.toLowerCase())}" style="padding:10px 12px;margin-bottom:8px;display:flex;align-items:center;justify-content:space-between;gap:8px;">
+              <div class="card ex-db-item ${isHidden ? 'hidden' : ''}" data-search="${esc(searchBlob)}" style="padding:10px 12px;margin-bottom:8px;display:flex;align-items:center;justify-content:space-between;gap:8px;">
                 <div style="min-width:0;flex:1;cursor:pointer;" data-action="open-dossier-card" data-ex-id="${ex.id}">
                   <div style="display:flex;align-items:center;gap:6px;"><span class="cat-dot" style="background:${cat ? cat.color : '#14B8A6'}"></span><strong>${esc(ex.name)}</strong>${ex.isFavorite ? '<span style="color:var(--amber);">★</span>' : ''}</div>
-                  <div class="text-xs muted">${esc(cat ? cat.name : '')} ${ex.lastUsed ? `· Last: ${ex.lastUsed}` : ''}</div>
+                  <div class="text-xs muted">${esc(cat ? cat.name : '')} · Rest ${ex.defaultRestSec || 15}s ${ex.lastUsed ? `· Last: ${ex.lastUsed}` : ''}</div>
                 </div>
                 <div style="display:flex;gap:4px;">
                   <button class="icon-btn sm" data-action="toggle-ex-fav" data-ex-id="${ex.id}"><i data-lucide="star"></i></button>
@@ -2395,14 +2492,55 @@
       }
       case 'open-add-set': await openSetModal(el.getAttribute('data-ex-id'), null); break;
       case 'edit-set': if (e.target.closest('[data-action="toggle-set-complete"]')) return; await openSetModal(el.getAttribute('data-ex-id'), el.getAttribute('data-set-id')); break;
+      case 'start-guided-set':
+        e.stopPropagation();
+        await startGuidedSetForEx(el.getAttribute('data-ex-id'), el.getAttribute('data-set-id') || null);
+        break;
       case 'toggle-set-complete': {
         e.stopPropagation();
+        global.TimerEngine.unlockAudio();
         const s = await global.DB.db.sets.get(el.getAttribute('data-set-id'));
         if (s) {
-          s.completed = !s.completed; await global.DB.db.sets.put(s); await global.DB.touchModified();
-          if (s.completed && AppState.activeWorkout.running && AppState.uiConfig.autoStartRestTimer) {
-            const ex = await global.DB.db.exercises.get(s.exerciseId);
-            if (ex && ex.defaultRestSec > 0) global.TimerEngine.startPreset({ mode: 'rest', title: 'Rest', cycles: 1, phases: [{ name: `Rest (${ex.name.slice(0, 14)})`, sec: ex.defaultRestSec, tone: 'amber' }] });
+          s.completed = !s.completed;
+          await global.DB.db.sets.put(s);
+          await global.DB.touchModified();
+
+          if (AppState.guidedFlow.awaitingCheckSetId === s.id) AppState.guidedFlow.awaitingCheckSetId = null;
+          if (AppState.guidedFlow.activeSetId === s.id) {
+            AppState.guidedFlow.activeSetId = null;
+            global.TimerEngine.stop();
+          }
+
+          if (s.completed && AppState.activeWorkout.running) {
+            const [ex, daySets] = await Promise.all([
+              global.DB.db.exercises.get(s.exerciseId),
+              global.DB.db.sets.where('date').equals(AppState.currentDate).sortBy('sortOrder')
+            ]);
+            const sessId = AppState.activeWorkout.sessionId;
+            const exSets = daySets.filter((x) => x.exerciseId === s.exerciseId && (!sessId || !x.sessionId || x.sessionId === sessId));
+            const nextSet = exSets.find((x) => !x.completed);
+
+            if (!nextSet) {
+              global.TimerEngine.stop();
+              global.TimerEngine.playExerciseComplete();
+              toast(`✓ ${ex ? ex.name : 'Exercise'} complete!`, 3200);
+            } else if (AppState.uiConfig.autoStartRestTimer !== false && ex) {
+              const restSec = Number(ex.defaultRestSec) > 0 ? Number(ex.defaultRestSec) : 15;
+              const nextIdx = exSets.findIndex((x) => x.id === nextSet.id) + 1;
+              const timed = isTimedExercise(ex, nextSet);
+              global.TimerEngine.startRestThenChain({
+                title: ex.name,
+                restSec,
+                nextLabel: `Set ${nextIdx}/${exSets.length}`,
+                onRestDone: () => {
+                  if (timed && AppState.activeWorkout.running) {
+                    startGuidedSetForEx(ex.id, nextSet.id);
+                  } else {
+                    toast(`Rest done — Set ${nextIdx} ready!`, 3000);
+                  }
+                }
+              });
+            }
           }
           await renderDailyLog();
         }
@@ -2415,7 +2553,7 @@
       // Exercise Card & Day Actions
       case 'inspect-exercise': await renderSideInspector(el.getAttribute('data-ex-id')); if (window.innerWidth < 900) await openDossierModal(el.getAttribute('data-ex-id')); break;
       case 'open-dossier-card': await openDossierModal(el.getAttribute('data-ex-id')); break;
-      case 'open-ex-card-menu': { const exId = el.getAttribute('data-ex-id'); openModal('Exercise Options', `<div style="display:flex;flex-direction:column;gap:8px;"><div class="form-grid-2"><button class="btn btn-secondary" data-action="move-log-ex" data-ex-id="${exId}" data-dir="-1">↑ Move Up</button><button class="btn btn-secondary" data-action="move-log-ex" data-ex-id="${exId}" data-dir="1">↓ Move Down</button></div><button class="btn btn-secondary" data-action="open-exercise-editor" data-ex-id="${exId}">Edit Exercise / Media / Timer</button><button class="btn btn-secondary" data-action="toggle-superset" data-ex-id="${exId}">Toggle Superset</button><button class="btn btn-danger" data-action="remove-ex-from-day" data-ex-id="${exId}">Remove From Today</button></div>`); break; }
+      case 'open-ex-card-menu': { const exId = el.getAttribute('data-ex-id'); openModal('Exercise Options', `<div style="display:flex;flex-direction:column;gap:8px;"><div class="form-grid-2"><button class="btn btn-secondary" data-action="move-log-ex" data-ex-id="${exId}" data-dir="-1">↑ Move Up</button><button class="btn btn-secondary" data-action="move-log-ex" data-ex-id="${exId}" data-dir="1">↓ Move Down</button></div><button class="btn btn-secondary" data-action="open-exercise-editor" data-ex-id="${exId}">Edit Exercise / Media / Timer</button><button class="btn btn-secondary" data-action="start-rest-for-ex" data-ex-id="${exId}">Start Manual Rest Timer</button><button class="btn btn-secondary" data-action="toggle-superset" data-ex-id="${exId}">Toggle Superset</button><button class="btn btn-danger" data-action="remove-ex-from-day" data-ex-id="${exId}">Remove From Today</button></div>`); break; }
       case 'move-log-ex': { const exId = el.getAttribute('data-ex-id'), dir = Number(el.getAttribute('data-dir')), w = await getOrCreateWorkoutMeta(AppState.currentDate), idx = (w.exerciseOrder || []).indexOf(exId); if (idx >= 0 && idx + dir >= 0 && idx + dir < w.exerciseOrder.length) { const [m] = w.exerciseOrder.splice(idx, 1); w.exerciseOrder.splice(idx + dir, 0, m); await global.DB.db.workouts.put(w); await global.DB.touchModified(); closeModal(); await renderDailyLog(); } break; }
       case 'toggle-superset': { const exId = el.getAttribute('data-ex-id'), w = await getOrCreateWorkoutMeta(AppState.currentDate); w.supersets = w.supersets || {}; w.supersets[exId] = w.supersets[exId] ? null : 'A'; await global.DB.db.workouts.put(w); await global.DB.touchModified(); closeModal(); await renderDailyLog(); break; }
       case 'remove-ex-from-day': { const exId = el.getAttribute('data-ex-id'), w = await getOrCreateWorkoutMeta(AppState.currentDate); w.exerciseOrder = (w.exerciseOrder || []).filter((id) => id !== exId); await global.DB.db.workouts.put(w); const ds = await global.DB.db.sets.where({ date: AppState.currentDate, exerciseId: exId }).toArray(); await global.DB.db.sets.bulkDelete(ds.map((s) => s.id)); await global.DB.touchModified(); closeModal(); await renderDailyLog(); break; }
@@ -2609,6 +2747,7 @@
 
     document.addEventListener('input', (e) => {
       if (e.target.id === 'ex-db-search') {
+        AppState.exDbSearch = e.target.value;
         const q = e.target.value.toLowerCase();
         document.querySelectorAll('.ex-db-item').forEach((el) => el.classList.toggle('hidden', !el.getAttribute('data-search').includes(q)));
       } else if (e.target.id === 'picker-ex-search') {
@@ -2640,6 +2779,8 @@
       else if (e.target.id === 'graph-type-select') { AppState.graphType = e.target.value; await renderAnalyticsView(); }
       else if (e.target.id === 'graph-exact-reps') { AppState.graphExactReps = Number(e.target.value) || 8; await renderAnalyticsView(); }
       else if (e.target.id === 'pr-ex-select') { AppState.prExerciseId = e.target.value; await renderAnalyticsView(); }
+      else if (e.target.id === 'ex-db-cat-filter') { AppState.exDbCategory = e.target.value; await renderRoutinesView(); }
+      else if (e.target.id === 'ex-db-sort-select') { AppState.exDbSort = e.target.value; await renderRoutinesView(); }
     });
 
     let touchStartX = 0;

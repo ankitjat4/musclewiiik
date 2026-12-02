@@ -1,276 +1,371 @@
 /* ==========================================================================
-   KineticOS — Dual Timer Suite (Rest Timer + Active Hold / Breathing / Tempo)
-   Uses Web Audio API synth tones (100% offline), Vibration API, & Wake Lock.
+   KineticOS — Synchronized Guided Timer & Web Audio Engine v4.3 (timers.js)
+   100% Offline Web Audio Synth Beeps + Prep -> Work -> Wait-for-Tick -> Rest
+   -> Auto-Chain Next Set -> Exercise Complete Chime
    ========================================================================== */
 
 (function (global) {
   'use strict';
 
   let audioCtx = null;
-  let wakeLock = null;
-  let intervalId = null;
-  let workoutTimerId = null;
-
-  const state = {
-    active: false,
-    paused: false,
-    mode: 'rest', // 'rest' | 'hold' | 'interval' | 'breathing' | 'tempo'
-    title: 'Rest',
-    phases: [], // [{ name, sec, tone }]
-    phaseIndex: 0,
-    cycle: 1,
-    totalCycles: 1,
-    remainingSec: 0,
-    phaseTotalSec: 0
-  };
-
-  const workoutClock = {
-    running: false,
-    startTs: null,
-    elapsedSec: 0
-  };
 
   function ensureAudio() {
     if (!audioCtx) {
-      const Ctx = window.AudioContext || window.webkitAudioContext;
-      if (Ctx) audioCtx = new Ctx();
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (AC) audioCtx = new AC();
     }
     if (audioCtx && audioCtx.state === 'suspended') {
       audioCtx.resume().catch(() => {});
     }
+    return audioCtx;
   }
 
-  function beep(freq = 660, durationMs = 140, type = 'sine', gainVal = 0.18) {
+  function unlockAudio() {
+    const ctx = ensureAudio();
+    if (!ctx) return;
     try {
-      ensureAudio();
-      if (!audioCtx) return;
-      const osc = audioCtx.createOscillator();
-      const gain = audioCtx.createGain();
-      osc.type = type;
-      osc.frequency.value = freq;
-      gain.gain.setValueAtTime(gainVal, audioCtx.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + durationMs / 1000);
-      osc.connect(gain);
-      gain.connect(audioCtx.destination);
-      osc.start();
-      osc.stop(audioCtx.currentTime + durationMs / 1000);
+      const buf = ctx.createBuffer(1, 1, 22050);
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      src.connect(ctx.destination);
+      src.start(0);
     } catch {}
   }
 
-  function buzz(pattern = [80]) {
-    if (navigator.vibrate) {
-      try { navigator.vibrate(pattern); } catch {}
+  // Auto-unlock Web Audio on first tap anywhere (Android WebAPK requirement)
+  ['pointerdown', 'touchstart', 'click'].forEach((ev) => {
+    window.addEventListener(ev, unlockAudio, { once: true, passive: true });
+  });
+
+  function playTone(freq, durMs = 120, gainVal = 0.22, delaySec = 0, type = 'sine') {
+    const ctx = ensureAudio();
+    if (!ctx) return;
+    try {
+      const now = ctx.currentTime + delaySec;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, now);
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.exponentialRampToValueAtTime(gainVal, now + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + durMs / 1000);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + durMs / 1000 + 0.02);
+    } catch {}
+  }
+
+  function vibrate(pattern) {
+    try { if (navigator.vibrate) navigator.vibrate(pattern); } catch {}
+  }
+
+  function playCue(kind) {
+    switch (kind) {
+      case 'tick':
+        playTone(620, 55, 0.14, 0, 'triangle');
+        break;
+      case 'go':
+        playTone(880, 180, 0.28, 0, 'sine');
+        vibrate(70);
+        break;
+      case 'phase':
+        playTone(740, 110, 0.2, 0, 'sine');
+        vibrate(40);
+        break;
+      case 'setDone':
+        playTone(784, 130, 0.25, 0, 'sine');
+        playTone(1046.5, 220, 0.28, 0.14, 'sine');
+        vibrate([80, 60, 120]);
+        break;
+      case 'restDone':
+        playTone(880, 110, 0.24, 0, 'sine');
+        playTone(880, 140, 0.26, 0.15, 'sine');
+        vibrate([70, 50, 90]);
+        break;
+      case 'exerciseComplete':
+        playTone(523.25, 110, 0.22, 0, 'sine');
+        playTone(659.25, 110, 0.24, 0.11, 'sine');
+        playTone(783.99, 120, 0.26, 0.22, 'sine');
+        playTone(1046.5, 320, 0.30, 0.34, 'sine');
+        vibrate([100, 50, 100, 50, 180]);
+        break;
     }
   }
 
-  async function requestWakeLock() {
-    if ('wakeLock' in navigator && !wakeLock) {
-      try { wakeLock = await navigator.wakeLock.request('screen'); } catch {}
-    }
-  }
-
-  function releaseWakeLock() {
-    if (wakeLock) {
-      wakeLock.release().catch(() => {});
-      wakeLock = null;
-    }
-  }
-
-  function formatSec(s) {
-    const sec = Math.max(0, Math.ceil(s));
-    const m = Math.floor(sec / 60);
-    const rem = sec % 60;
+  function formatSec(totalSec) {
+    const s = Math.max(0, Math.round(Number(totalSec) || 0));
+    const m = Math.floor(s / 60);
+    const rem = s % 60;
     return `${String(m).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
   }
+
+  // ==========================================================================
+  // ACTIVE PHASE TIMER (Floating Bar)
+  // ==========================================================================
+  const state = {
+    running: false,
+    paused: false,
+    mode: 'rest',
+    title: '',
+    phases: [],
+    cycles: 1,
+    currentCycle: 1,
+    phaseIdx: 0,
+    remainingSec: 0,
+    phaseTotalSec: 1,
+    intervalId: null,
+    onComplete: null,
+    completeCue: 'setDone'
+  };
 
   function renderFloatingBar() {
     const bar = document.getElementById('floating-timer-bar');
     if (!bar) return;
-    if (!state.active) {
+    if (!state.running) {
       bar.classList.add('hidden');
       return;
     }
     bar.classList.remove('hidden');
-
-    const phase = state.phases[state.phaseIndex] || { name: state.title, sec: state.phaseTotalSec, tone: 'teal' };
+    const curPhase = state.phases[state.phaseIdx] || { name: 'Timer', tone: 'teal' };
     const badge = document.getElementById('ft-badge');
     const phaseEl = document.getElementById('ft-phase');
-    const countEl = document.getElementById('ft-countdown');
-    const cycleEl = document.getElementById('ft-cycle');
+    const cdEl = document.getElementById('ft-countdown');
+    const cycEl = document.getElementById('ft-cycle');
     const fillEl = document.getElementById('ft-progress-fill');
     const playBtn = document.getElementById('ft-play-btn');
 
     if (badge) {
-      badge.textContent = state.mode.toUpperCase();
-      badge.className = `badge badge-${phase.tone || 'teal'}`;
+      badge.textContent = (curPhase.badge || state.mode || 'TIMER').toUpperCase();
+      badge.className = `badge badge-${curPhase.tone || 'teal'}`;
     }
-    if (phaseEl) phaseEl.textContent = phase.name;
-    if (countEl) countEl.textContent = formatSec(state.remainingSec);
-    if (cycleEl) {
-      cycleEl.textContent = state.totalCycles > 1 ? `Rep ${state.cycle}/${state.totalCycles}` : '';
-    }
+    if (phaseEl) phaseEl.textContent = curPhase.name || state.title;
+    if (cdEl) cdEl.textContent = formatSec(state.remainingSec);
+    if (cycEl) cycEl.textContent = state.cycles > 1 ? `${state.currentCycle}/${state.cycles}` : '';
     if (fillEl) {
-      const pct = state.phaseTotalSec > 0 ? Math.max(0, (state.remainingSec / state.phaseTotalSec) * 100) : 0;
+      const pct = state.phaseTotalSec > 0 ? Math.max(0, Math.min(100, (state.remainingSec / state.phaseTotalSec) * 100)) : 0;
       fillEl.style.width = `${pct}%`;
     }
     if (playBtn) {
-      playBtn.innerHTML = state.paused ? '<i data-lucide="play"></i>' : '<i data-lucide="pause"></i>';
-      if (global.lucide) global.lucide.createIcons({ attrs: {}, nameAttr: 'data-lucide' });
+      playBtn.innerHTML = `<i data-lucide="${state.paused ? 'play' : 'pause'}"></i>`;
+      if (global.lucide) global.lucide.createIcons();
     }
+  }
+
+  function stop(silent = false) {
+    if (state.intervalId) {
+      clearInterval(state.intervalId);
+      state.intervalId = null;
+    }
+    state.running = false;
+    state.paused = false;
+    state.onComplete = null;
+    if (!silent) renderFloatingBar();
   }
 
   function tick() {
-    if (!state.active || state.paused) return;
+    if (!state.running || state.paused) return;
     state.remainingSec -= 1;
 
-    // 3-2-1 warning ticks for long holds/rests
-    if (state.remainingSec > 0 && state.remainingSec <= 3 && state.phaseTotalSec >= 8) {
-      beep(520, 70, 'sine', 0.1);
+    if (state.remainingSec > 0 && state.remainingSec <= 3) {
+      playCue('tick');
     }
 
     if (state.remainingSec <= 0) {
-      // Advance to next phase or cycle
-      if (state.phaseIndex + 1 < state.phases.length) {
-        state.phaseIndex += 1;
-        const nextP = state.phases[state.phaseIndex];
-        state.remainingSec = nextP.sec;
-        state.phaseTotalSec = nextP.sec;
-        beep(780, 140, 'triangle', 0.2);
-        buzz([60]);
-      } else if (state.cycle < state.totalCycles) {
-        state.cycle += 1;
-        state.phaseIndex = 0;
-        const nextP = state.phases[0];
-        state.remainingSec = nextP.sec;
-        state.phaseTotalSec = nextP.sec;
-        beep(880, 160, 'triangle', 0.22);
-        buzz([60, 40, 60]);
-      } else {
-        // Finished entire preset
-        beep(980, 220, 'sine', 0.24);
-        setTimeout(() => beep(1240, 280, 'sine', 0.24), 220);
-        buzz([120, 60, 160]);
-        stop();
-        window.dispatchEvent(new CustomEvent('kineticos:timer-done', { detail: { mode: state.mode, title: state.title } }));
+      // Advance to next phase
+      if (state.phaseIdx + 1 < state.phases.length) {
+        state.phaseIdx += 1;
+        const nextP = state.phases[state.phaseIdx];
+        state.remainingSec = Math.max(1, Number(nextP.sec) || 1);
+        state.phaseTotalSec = state.remainingSec;
+        playCue(nextP.startCue || 'go');
+        renderFloatingBar();
         return;
       }
+      // Advance to next cycle
+      if (state.currentCycle < state.cycles) {
+        state.currentCycle += 1;
+        state.phaseIdx = 0;
+        const firstP = state.phases[0];
+        state.remainingSec = Math.max(1, Number(firstP.sec) || 1);
+        state.phaseTotalSec = state.remainingSec;
+        playCue('phase');
+        renderFloatingBar();
+        return;
+      }
+      // Timer fully completed
+      const cb = state.onComplete;
+      const cue = state.completeCue;
+      stop();
+      if (cue) playCue(cue);
+      if (typeof cb === 'function') cb();
+      return;
     }
+
     renderFloatingBar();
   }
 
-  function startPreset({ mode = 'rest', title = 'Rest', cycles = 1, phases = [] }) {
+  function startPreset(preset, onComplete = null, completeCue = 'setDone') {
+    unlockAudio();
+    stop(true);
+    const phases = (preset.phases || []).filter((p) => Number(p.sec) > 0);
     if (!phases.length) return;
-    clearInterval(intervalId);
-    ensureAudio();
-    requestWakeLock();
 
-    state.active = true;
+    state.running = true;
     state.paused = false;
-    state.mode = mode;
-    state.title = title;
+    state.mode = preset.mode || 'rest';
+    state.title = preset.title || preset.label || 'Timer';
     state.phases = phases;
-    state.phaseIndex = 0;
-    state.cycle = 1;
-    state.totalCycles = Math.max(1, cycles);
-    state.remainingSec = phases[0].sec;
-    state.phaseTotalSec = phases[0].sec;
+    state.cycles = Math.max(1, Number(preset.cycles) || 1);
+    state.currentCycle = 1;
+    state.phaseIdx = 0;
+    state.remainingSec = Math.max(1, Number(phases[0].sec) || 1);
+    state.phaseTotalSec = state.remainingSec;
+    state.onComplete = onComplete;
+    state.completeCue = completeCue;
 
-    beep(660, 100, 'sine', 0.15);
     renderFloatingBar();
-    intervalId = setInterval(tick, 1000);
+    state.intervalId = setInterval(tick, 1000);
   }
 
-  function startRest(seconds = 60, label = 'Rest') {
-    const sec = Math.max(5, Number(seconds) || 60);
-    startPreset({
-      mode: 'rest',
-      title: label,
-      cycles: 1,
-      phases: [{ name: label, sec, tone: 'teal' }]
-    });
-  }
+  function startGuidedSet({ title, workSec = 30, prepSec = 5, timerPreset = null, setIndex = 1, totalSets = 1, onWorkDone = null }) {
+    unlockAudio();
+    const setTag = totalSets > 1 ? `Set ${setIndex}/${totalSets}` : 'Set 1';
 
-  function adjustSeconds(delta) {
-    if (!state.active) return;
-    state.remainingSec = Math.max(1, state.remainingSec + delta);
-    if (state.remainingSec > state.phaseTotalSec) {
-      state.phaseTotalSec = state.remainingSec;
+    // Multi-phase drill preset (breathing, tempo, interval): run 5s prep first, then cycles
+    if (timerPreset && Array.isArray(timerPreset.phases) && timerPreset.phases.length > 1) {
+      const runDrill = () => {
+        startPreset(
+          {
+            mode: timerPreset.mode || 'work',
+            title: `${title} (${setTag})`,
+            cycles: timerPreset.cycles || 1,
+            phases: timerPreset.phases.map((p) => ({ ...p, badge: (timerPreset.mode || 'WORK').toUpperCase() }))
+          },
+          onWorkDone,
+          'setDone'
+        );
+      };
+      if (prepSec > 0) {
+        startPreset(
+          {
+            mode: 'prep',
+            title: `Prep · ${title}`,
+            cycles: 1,
+            phases: [{ name: `Get Ready · ${setTag}`, sec: prepSec, tone: 'info', badge: 'PREP' }]
+          },
+          () => { playCue('go'); runDrill(); },
+          null
+        );
+      } else {
+        playCue('go');
+        runDrill();
+      }
+      return;
     }
-    renderFloatingBar();
+
+    // Standard timed hold / duration set: Prep (5s) -> Work (workSec)
+    const phases = [];
+    if (prepSec > 0) {
+      phases.push({ name: `Get Ready · ${setTag}`, sec: prepSec, tone: 'info', badge: 'PREP' });
+    }
+    phases.push({
+      name: `${title.slice(0, 22)} · ${setTag}`,
+      sec: Math.max(1, Number(workSec) || 30),
+      tone: 'teal',
+      badge: 'WORK',
+      startCue: 'go'
+    });
+
+    startPreset({ mode: 'work', title, cycles: 1, phases }, onWorkDone, 'setDone');
+  }
+
+  function startRestThenChain({ title = 'Rest', restSec = 15, nextLabel = '', onRestDone = null }) {
+    unlockAudio();
+    const sec = Math.max(5, Number(restSec) || 15);
+    startPreset(
+      {
+        mode: 'rest',
+        title,
+        cycles: 1,
+        phases: [{
+          name: nextLabel ? `Rest → ${nextLabel}` : `Rest (${title.slice(0, 18)})`,
+          sec,
+          tone: 'amber',
+          badge: 'REST'
+        }]
+      },
+      onRestDone,
+      'restDone'
+    );
   }
 
   function togglePause() {
-    if (!state.active) return;
+    if (!state.running) return;
     state.paused = !state.paused;
     renderFloatingBar();
   }
 
-  function stop() {
-    clearInterval(intervalId);
-    intervalId = null;
-    state.active = false;
-    state.paused = false;
-    releaseWakeLock();
+  function adjustSeconds(delta) {
+    if (!state.running) return;
+    state.remainingSec = Math.max(1, state.remainingSec + Number(delta));
+    state.phaseTotalSec = Math.max(state.phaseTotalSec, state.remainingSec);
     renderFloatingBar();
   }
 
-  // --- Workout Session Elapsed Clock (FitNotes Header Timer) ---
+  // ==========================================================================
+  // WORKOUT SESSION ELAPSED CLOCK
+  // ==========================================================================
+  let wkRunning = false;
+  let wkStartMs = 0;
+  let wkAccumSec = 0;
+  let wkInterval = null;
+
+  function updateWorkoutClockDOM() {
+    const el = document.getElementById('workout-timer-display');
+    if (el) el.textContent = formatSec(getWorkoutElapsedSec());
+  }
+
   function startWorkoutClock() {
-    if (workoutClock.running) return;
-    workoutClock.running = true;
-    workoutClock.startTs = Date.now() - workoutClock.elapsedSec * 1000;
-    const btn = document.getElementById('btn-workout-timer');
-    if (btn) btn.classList.remove('hidden');
-    updateWorkoutClockUI();
-    clearInterval(workoutTimerId);
-    workoutTimerId = setInterval(updateWorkoutClockUI, 1000);
+    if (wkRunning) return;
+    wkRunning = true;
+    wkStartMs = Date.now();
+    document.getElementById('btn-workout-timer')?.classList.remove('hidden');
+    updateWorkoutClockDOM();
+    if (!wkInterval) wkInterval = setInterval(updateWorkoutClockDOM, 1000);
   }
 
   function pauseWorkoutClock() {
-    if (!workoutClock.running) return;
-    workoutClock.elapsedSec = Math.floor((Date.now() - workoutClock.startTs) / 1000);
-    workoutClock.running = false;
-    clearInterval(workoutTimerId);
-    updateWorkoutClockUI();
+    if (!wkRunning) return;
+    wkAccumSec += Math.floor((Date.now() - wkStartMs) / 1000);
+    wkRunning = false;
+    updateWorkoutClockDOM();
   }
 
   function resetWorkoutClock() {
-    clearInterval(workoutTimerId);
-    workoutClock.running = false;
-    workoutClock.startTs = null;
-    workoutClock.elapsedSec = 0;
-    const btn = document.getElementById('btn-workout-timer');
-    if (btn) btn.classList.add('hidden');
-    updateWorkoutClockUI();
+    wkRunning = false;
+    wkAccumSec = 0;
+    wkStartMs = 0;
+    if (wkInterval) { clearInterval(wkInterval); wkInterval = null; }
+    document.getElementById('btn-workout-timer')?.classList.add('hidden');
+    updateWorkoutClockDOM();
   }
 
   function getWorkoutElapsedSec() {
-    if (workoutClock.running && workoutClock.startTs) {
-      return Math.floor((Date.now() - workoutClock.startTs) / 1000);
-    }
-    return workoutClock.elapsedSec;
-  }
-
-  function updateWorkoutClockUI() {
-    const el = document.getElementById('workout-timer-display');
-    if (!el) return;
-    const total = getWorkoutElapsedSec();
-    const h = Math.floor(total / 3600);
-    const m = Math.floor((total % 3600) / 60);
-    const s = total % 60;
-    el.textContent = h > 0
-      ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
-      : `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+    return wkAccumSec + (wkRunning ? Math.floor((Date.now() - wkStartMs) / 1000) : 0);
   }
 
   global.TimerEngine = {
-    state,
-    startPreset,
-    startRest,
-    adjustSeconds,
-    togglePause,
-    stop,
+    unlockAudio,
+    playCue,
+    playExerciseComplete: () => playCue('exerciseComplete'),
     formatSec,
+    startPreset,
+    startGuidedSet,
+    startRestThenChain,
+    togglePause,
+    adjustSeconds,
+    stop,
     startWorkoutClock,
     pauseWorkoutClock,
     resetWorkoutClock,

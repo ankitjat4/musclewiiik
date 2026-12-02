@@ -80,7 +80,7 @@
     showPhaseWidget: true,
     showMatchBanner: true,
     showSetCheckboxes: true,
-    autoStartRestTimer: false,
+    autoStartRestTimer: true,
     autoSelectNextSet: true,
     workoutTimerAutoStart: false,
     prPrecedence: true,
@@ -967,6 +967,7 @@
     }
     await migrateRoutinesToTwoLevel();
     await runV4Migrations();
+    await runV43Migrations();
     return getUIConfig();
   }
 
@@ -1131,6 +1132,78 @@
     }
 
     await db.meta.put({ key: 'migrated_v4', value: true });
+  }
+
+
+  async function runV43Migrations() {
+    const done = await db.meta.get('migrated_v43');
+    if (done) return;
+
+    // 1. Split bundled ex_w5 into two clean exercises (never bundle two movements in one card)
+    const oldW5 = await db.exercises.get('ex_w5');
+    if (oldW5) {
+      await db.exercises.put({
+        ...oldW5,
+        name: '90/90 Seated Hip Rotations',
+        defaultRestSec: 15,
+        unilateralMode: 'split_lr',
+        primaryMuscles: ['deep_hip_rotators', 'glute_med'],
+        secondaryMuscles: ['adductor_magnus'],
+        dossier: {
+          target: '1x8/side | Rest 15s',
+          setup: 'Seated in 90/90 shin-box position, chest tall.',
+          execution: 'Keep heels anchored and slowly rotate both knees across to the opposite 90/90 position; pause 1s at end-range.',
+          why: 'Restores symmetrical hip internal and external rotation without collapsing the right arch.',
+          whyNot: 'Cossack squats collapse the right arch/knee under lateral loading.',
+          mistake: 'Rounding the lower back or leaning far backward to cheat hip rotation.'
+        }
+      });
+    }
+
+    const hasW5b = await db.exercises.get('ex_w5b');
+    if (!hasW5b) {
+      await db.exercises.put(makeEx({
+        id: 'ex_w5b',
+        name: 'Right Thoracic Open-Book',
+        categoryId: 'cat_tendon',
+        defaultRestSec: 15,
+        createdAt: Date.now(),
+        tracking: { weight: false, reps: true, band: false, distance: false, time: false, durationMin: false, hold: false, breaths: false, rir: false, rpe: false, custom: false },
+        primaryMuscles: ['obliques', 'pec_minor'],
+        secondaryMuscles: ['serratus_anterior'],
+        dossier: {
+          target: '1x6–8 reps (Right side) | 6s exhale at end-range',
+          setup: 'Lie on your LEFT side, knees stacked and bent at 90° (pin knees together).',
+          execution: 'Rotate your RIGHT arm and ribcage open toward the floor behind you → exhale 6s fully at end-range → return smoothly.',
+          why: 'Unlocks restricted right thoracic rotation so the right shoulder does not hyper-extend during spike cocking.',
+          whyNot: '',
+          mistake: 'Forcing the right hand to the floor by arching the lower back or letting the top knee lift.'
+        }
+      }));
+    }
+
+    // 2. Drop excessive 45-60s rest defaults on mobility, anchor, tendon & cuff drills to 15-20s
+    const shortRest15 = new Set(['ex_a1', 'ex_a2', 'ex_a3', 'ex_w5', 'ex_w5b', 'ex_w7', 'ex_w8', 'ex_f2', 'ex_f3', 'ex_f4', 'ex_f5', 'ex_th7']);
+    const shortRest20 = new Set(['ex_w2', 'ex_w3', 'ex_w4', 'ex_w6', 'ex_t5', 'ex_f1']);
+    const allEx = await db.exercises.toArray();
+    const baseTs = Date.now() - allEx.length * 1000;
+    for (let i = 0; i < allEx.length; i++) {
+      const ex = allEx[i];
+      let dirty = false;
+      if (!ex.createdAt) { ex.createdAt = baseTs + i * 1000; dirty = true; }
+      if (shortRest15.has(ex.id) && ex.defaultRestSec > 20) { ex.defaultRestSec = 15; dirty = true; }
+      if (shortRest20.has(ex.id) && ex.defaultRestSec > 25) { ex.defaultRestSec = 20; dirty = true; }
+      if (dirty) await db.exercises.put(ex);
+    }
+
+    // 3. Enable autoStartRestTimer so synchronized set-flow works immediately
+    const cfgRec = await db.meta.get('uiConfig');
+    if (cfgRec && cfgRec.value) {
+      cfgRec.value.autoStartRestTimer = true;
+      await db.meta.put(cfgRec);
+    }
+
+    await db.meta.put({ key: 'migrated_v43', value: true });
   }
 
   async function deleteExerciseClean(exId) {
