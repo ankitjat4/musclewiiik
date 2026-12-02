@@ -134,9 +134,10 @@
   // ==========================================================================
   async function extractData({ fromDate, toDate, includeSessions = true, includeSets = true, includeBody = true, includeGoals = true }) {
     const db = global.DB.db;
-    const [allSets, allSessions, exercises, categories, routines, bands, bodyMetrics, allBodyLogs, goals, phases, coachMemory] = await Promise.all([
+    const [allSets, allSessions, allWorkouts, exercises, categories, routines, bands, bodyMetrics, allBodyLogs, goals, phases, coachMemory] = await Promise.all([
       db.sets.toArray(),
       db.sessions.toArray(),
+      db.workouts.toArray(),
       db.exercises.toArray(),
       db.categories.toArray(),
       db.routines.toArray(),
@@ -227,14 +228,56 @@
       ...tableRows.map((r) => [r.date, r.sessionTime, r.duration, r.exercise, r.setsCount, r.setsDetail, r.topLoad, r.avgRir, r.tags].map(escCsv).join(','))
     ];
 
+    const today = global.DB.todayISO();
     const activePhase = phases.find((p) => p.active) || null;
     const anatomyHeatmap = computeAnatomyLoad(allSets, exMap);
 
+    // Compact full routine snapshot so AI sees every exercise, mode & presetSets inside routines
+    const routineSnapshot = routines.map((r) => ({
+      id: r.id,
+      name: r.name,
+      days: (r.days || []).map((d) => ({
+        id: d.id,
+        name: d.name,
+        dayHint: d.dayHint || '',
+        items: (d.items || []).map((it) => ({
+          exId: it.exerciseId,
+          ex: exMap[it.exerciseId]?.name || it.exerciseId,
+          mode: it.mode || 'copy_prev',
+          ss: it.supersetGroup || undefined,
+          presetSets: it.mode === 'predefined' ? (it.presetSets || []) : undefined
+        }))
+      }))
+    }));
+
+    // Upcoming prescribed plans (today & future dates) so AI knows what is already scheduled
+    const upcomingPlans = allWorkouts
+      .filter((w) => w.date >= today && w.prescription && !w.prescription.completed)
+      .sort((a, b) => a.date.localeCompare(b.date))
+      .map((w) => ({
+        date: w.date,
+        title: w.prescription.title,
+        directive: w.prescription.directive,
+        cues: w.exerciseCues || {},
+        plannedSets: allSets
+          .filter((s) => s.date === w.date && s.completed === false && !s.sessionId)
+          .sort((a, b) => a.sortOrder - b.sortOrder)
+          .map((s) => ({
+            exId: s.exerciseId,
+            ex: exMap[s.exerciseId]?.name || s.exerciseId,
+            kg: s.weight ?? undefined, reps: s.reps ?? undefined,
+            bandId: s.bandId || undefined, hold: s.holdSec ?? undefined,
+            rir: s.rir ?? undefined, rpe: s.rpe ?? undefined, custom: s.customVal ?? undefined
+          }))
+      }));
+
     const jsonPayload = {
-      today: global.DB.todayISO(),
+      today,
       range: { from: fromDate || 'all', to: toDate || 'all' },
       coachMemory,
       activePhase: activePhase ? { id: activePhase.id, name: activePhase.name, loadingNote: activePhase.loadingNote } : null,
+      upcomingPlans,
+      routineSnapshot,
       anatomyHeatmap7d30d: anatomyHeatmap,
       sessions: sessions.map((s) => ({ id: s.id, kind: s.kind || 'workout', date: s.date, name: s.name, start: fmtTime(s.startedAt), end: fmtTime(s.endedAt), min: Math.round((s.durationSec || 0) / 60), rpe: s.rpe, note: s.note })),
       exactSets: sets.map((s) => ({

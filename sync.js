@@ -192,11 +192,16 @@
       const remoteMod = remote.lastModified || 0;
 
       if (force || remoteMod > localMod) {
+        const hasUnsyncedLocal = (localMod > (cfg.lastSyncedAt || 0) && (cfg.lastSyncedAt || 0) > 0) || pendingPush;
+        if (hasUnsyncedLocal) {
+          await global.DB.saveSnapshot('Pre-Sync Local Backup (Conflict Safety)');
+        }
         await global.DB.importAllJSON(remote, false);
+        pendingPush = false;
         saveConfig({ lastSyncedAt: Date.now(), lastError: '', gistId });
         updateStatusUI('synced');
-        window.dispatchEvent(new CustomEvent('kineticos:synced', { detail: { direction: 'pull' } }));
-        return { ok: true, updated: true, direction: 'pull', gistId };
+        window.dispatchEvent(new CustomEvent('kineticos:synced', { detail: { direction: 'pull', conflictSaved: hasUnsyncedLocal } }));
+        return { ok: true, updated: true, direction: 'pull', conflictSaved: hasUnsyncedLocal, gistId };
       } else if (localMod > remoteMod || pendingPush) {
         isSyncing = false;
         const pushRes = await pushNow();

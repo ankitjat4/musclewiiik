@@ -31,7 +31,12 @@
       sessionId: null,
       name: '',
       date: null,
-      startedAt: null
+      startedAt: null,
+      reopened: false,
+      originalEndedAt: null,
+      originalRpe: null,
+      originalNote: '',
+      extraExerciseIds: []
     },
     calMonth: new Date().getMonth(),
     calYear: new Date().getFullYear(),
@@ -337,6 +342,7 @@
   }
 
   async function startActiveWorkout(name = 'Freestyle Workout', existingSession = null) {
+    const isReopen = Boolean(existingSession && existingSession.endedAt);
     AppState.activeWorkout = {
       running: true,
       minimized: false,
@@ -344,7 +350,12 @@
       sessionId: existingSession?.id || global.DB.uid('sess'),
       name: existingSession?.name || name,
       date: existingSession?.date || AppState.currentDate,
-      startedAt: existingSession?.startedAt || Date.now()
+      startedAt: existingSession?.startedAt || Date.now(),
+      reopened: isReopen,
+      originalEndedAt: isReopen ? existingSession.endedAt : null,
+      originalRpe: existingSession?.rpe ?? null,
+      originalNote: existingSession?.note || '',
+      extraExerciseIds: []
     };
     AppState.currentDate = AppState.activeWorkout.date;
     persistActiveWorkout();
@@ -359,7 +370,9 @@
     if (!AppState.activeWorkout.running) return;
     const date = AppState.activeWorkout.date;
     const startedAt = AppState.activeWorkout.startedAt || Date.now();
-    const endedAt = Date.now();
+    const endedAt = (AppState.activeWorkout.reopened && AppState.activeWorkout.originalEndedAt)
+      ? AppState.activeWorkout.originalEndedAt
+      : Date.now();
     const elapsedSec = Math.max(60, Math.round((endedAt - startedAt) / 1000));
     const durMin = Math.max(1, Math.round(elapsedSec / 60));
 
@@ -404,11 +417,11 @@
 
         <div class="form-group">
           <label class="form-label">Session RPE (1–10, Optional)</label>
-          <input type="number" min="1" max="10" step="0.5" name="rpe" class="input mono" placeholder="e.g. 8" />
+          <input type="number" min="1" max="10" step="0.5" name="rpe" class="input mono" value="${AppState.activeWorkout.originalRpe ?? ''}" placeholder="e.g. 8" />
         </div>
         <div class="form-group">
           <label class="form-label">Session Note</label>
-          <textarea name="note" class="textarea" style="min-height:56px;" placeholder="How did joints, energy, and alignment feel?"></textarea>
+          <textarea name="note" class="textarea" style="min-height:56px;" placeholder="How did joints, energy, and alignment feel?">${esc(AppState.activeWorkout.originalNote || '')}</textarea>
         </div>
       </form>
     `, `
@@ -433,11 +446,16 @@
     }
     const durationSec = Math.max(60, Math.round((endedAt - startedAt) / 1000));
 
-    // Link all unlinked sets from this workout to sessId so zero doubling ever happens!
+    // Link completed sets from this workout to sessId; drop unchecked skipped sets so card matches Analytics 1-to-1
     const daySets = await global.DB.db.sets.where('date').equals(date).toArray();
-    for (const s of daySets) {
-      if (!s.sessionId || s.sessionId === sessId) {
+    const mySets = daySets.filter((s) => !s.sessionId || s.sessionId === sessId);
+    const anyChecked = mySets.some((s) => s.completed);
+    for (const s of mySets) {
+      if (anyChecked && !s.completed) {
+        await global.DB.db.sets.delete(s.id);
+      } else {
         s.sessionId = sessId;
+        s.completed = true;
         await global.DB.db.sets.put(s);
       }
     }
@@ -582,9 +600,15 @@
     const pct = total > 0 ? Math.round((done / total) * 100) : 0;
     const clockStr = formatElapsedClock(getLiveElapsedSec());
 
+    const otherLockedSets = sets.some((s) => s.sessionId && s.sessionId !== sessId);
     const groupedMap = new Map();
-    for (const exId of (workout.exerciseOrder || [])) {
-      if (exMap[exId]) groupedMap.set(exId, []);
+    if (!otherLockedSets && !AppState.activeWorkout.reopened) {
+      for (const exId of (workout.exerciseOrder || [])) {
+        if (exMap[exId]) groupedMap.set(exId, []);
+      }
+    }
+    for (const exId of (AppState.activeWorkout.extraExerciseIds || [])) {
+      if (exMap[exId] && !groupedMap.has(exId)) groupedMap.set(exId, []);
     }
     for (const s of liveSets) {
       if (!groupedMap.has(s.exerciseId)) groupedMap.set(s.exerciseId, []);
@@ -861,8 +885,9 @@
       const sess = sessions[sIdx];
       const isActivity = sess.kind === 'activity';
       // Claim sets explicitly tagged with sess.id, OR if this is the first workout session on the day, claim untagged legacy sets
+      const hasOpenPlan = Boolean(workout.prescription && !workout.prescription.completed);
       const sessSets = sets.filter((s) =>
-        s.sessionId === sess.id || (!s.sessionId && !isActivity && sIdx === 0)
+        s.sessionId === sess.id || (!s.sessionId && s.completed !== false && !hasOpenPlan && !isActivity && sIdx === 0)
       );
       sessSets.forEach((s) => claimedSetIds.add(s.id));
 
@@ -2358,6 +2383,10 @@
       case 'quick-add-to-log': {
         const exId = el.getAttribute('data-ex-id'), w = await getOrCreateWorkoutMeta(AppState.currentDate);
         if (!w.exerciseOrder.includes(exId)) { w.exerciseOrder.push(exId); await global.DB.db.workouts.put(w); await global.DB.touchModified(); }
+        if (AppState.activeWorkout.running) {
+          AppState.activeWorkout.extraExerciseIds = [...new Set([...(AppState.activeWorkout.extraExerciseIds || []), exId])];
+          persistActiveWorkout();
+        }
         closeModal();
         if (AppState.view !== 'log') await switchView('log');
         if (AppState.activeWorkout.running && !AppState.activeWorkout.minimized) await handleAction('quick-add-blank-set', { getAttribute: () => exId }, e);
@@ -2626,11 +2655,13 @@
     window.addEventListener('online', updateConnectionSubtitle);
     window.addEventListener('offline', updateConnectionSubtitle);
 
-    window.addEventListener('kineticos:synced', async () => {
+    window.addEventListener('kineticos:synced', async (ev) => {
       await global.DB.migrateRoutinesToTwoLevel();
       applyUIConfig(await global.DB.getUIConfig());
       await switchView(AppState.view, false);
-      toast('Synced latest data from other device');
+      toast(ev?.detail?.conflictSaved
+        ? 'Synced from other device (local conflict backup saved in AI Hub)'
+        : 'Synced latest data from other device', 4500);
     });
   }
 
