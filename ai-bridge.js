@@ -68,6 +68,12 @@
     { "action": "delete_body_log", "id": "bl_exact_id" },
     { "action": "upsert_goal", "data": { "id": "goal_x", "exerciseId": "ex_t1", "metricType": "Max Reps", "targetValue": 15, "startDate": "YYYY-MM-DD", "endDate": "YYYY-MM-DD" } },
     { "action": "delete_goal", "id": "goal_x" },
+    { "action": "upsert_equipment", "data": { "id": "eq_x", "name": "Book Backpack", "category": "Load", "weightSpec": "4-18 kg", "status": "Active", "notes": "..." } },
+    { "action": "delete_equipment", "id": "eq_old" },
+    { "action": "upsert_thread", "data": { "id": "th_rknee", "name": "Right Knee Stiffness", "group": "Recovery/Body", "unit": "1-10", "status": "active", "color": "#F59E0B" } },
+    { "action": "delete_thread", "id": "th_old" },
+    { "action": "upsert_day_entry", "data": { "id": "de_1", "date": "YYYY-MM-DD", "threadId": "th_rknee", "kind": "thread_log", "value": 4, "text": "...", "pinned": false, "audited": true } },
+    { "action": "delete_day_entry", "id": "de_exact_id" },
     { "action": "upsert_match_protocol", "data": { "id": "mp_volleyball", "name": "...", "ruleNote": "...", "preMatchSteps": [], "courtCues": [], "postDecompressionSec": 60, "postDecompressionNote": "..." } },
     { "action": "update_ui_config", "data": { "anchorMode": "card", "accentColor": "#14B8A6" } }
   ]
@@ -134,7 +140,7 @@
   // ==========================================================================
   async function extractData({ fromDate, toDate, includeSessions = true, includeSets = true, includeBody = true, includeGoals = true }) {
     const db = global.DB.db;
-    const [allSets, allSessions, allWorkouts, exercises, categories, routines, bands, bodyMetrics, allBodyLogs, goals, phases, coachMemory] = await Promise.all([
+    const [allSets, allSessions, allWorkouts, exercises, categories, routines, bands, bodyMetrics, allBodyLogs, goals, phases, coachMemory, equipment, threads, allDayEntries] = await Promise.all([
       db.sets.toArray(),
       db.sessions.toArray(),
       db.workouts.toArray(),
@@ -146,7 +152,10 @@
       db.bodyLogs.toArray(),
       db.goals.toArray(),
       db.phases.toArray(),
-      global.DB.getCoachMemory()
+      global.DB.getCoachMemory(),
+      db.equipment.orderBy('sortOrder').toArray(),
+      db.threads.orderBy('sortOrder').toArray(),
+      db.dayEntries.toArray()
     ]);
 
     const inRange = (d) => (!fromDate || d >= fromDate) && (!toDate || d <= toDate);
@@ -216,6 +225,22 @@
       for (const l of bodyLogs) {
         const m = bmMap[l.metricId];
         mdLines.push(`| ${l.date} | ${m ? m.name : l.metricId} | ${l.value} ${m ? m.unit : ''} |`);
+      }
+    }
+
+    const thMap = Object.fromEntries(threads.map((t) => [t.id, t]));
+    const todayISO = global.DB.todayISO();
+    const relevantEntries = allDayEntries
+      .filter((e) => inRange(e.date) || e.pinned || e.kind === 'raw_dump' || e.date >= todayISO)
+      .sort((a, b) => a.date.localeCompare(b.date));
+
+    if (relevantEntries.length) {
+      mdLines.push('', '#### Calendar Notes, Events & Linked Threads', '| Date | Thread / Kind | Value | Note |', '| :--- | :--- | :--- | :--- |');
+      for (const e of relevantEntries) {
+        const th = e.threadId ? thMap[e.threadId] : null;
+        const lbl = th ? th.name : (e.kind || 'highlight');
+        const valStr = e.value != null && e.value !== '' ? `${e.value}${th?.unit ? ' ' + th.unit : ''}` : '—';
+        mdLines.push(`| ${e.date} | ${lbl} | ${valStr} | ${e.text || ''} |`);
       }
     }
 
@@ -290,19 +315,23 @@
         done: s.completed !== false
       })),
       bodyLogs: bodyLogs.map((l) => ({ id: l.id, date: l.date, metricId: l.metricId, metric: bmMap[l.metricId]?.name || l.metricId, value: l.value, unit: bmMap[l.metricId]?.unit || '' })),
+      calendarThreads: threads.map((t) => ({ id: t.id, name: t.name, group: t.group, unit: t.unit, status: t.status })),
+      dayEntries: relevantEntries.map((e) => ({ id: e.id, date: e.date, threadId: e.threadId || undefined, kind: e.kind, value: e.value ?? undefined, text: e.text, pinned: e.pinned || undefined, audited: e.audited || undefined })),
       goals: includeGoals ? goals : undefined,
       idLookup: {
         categories: categories.map((c) => ({ id: c.id, name: c.name })),
+        equipment: equipment.map((q) => ({ id: q.id, name: q.name, cat: q.category, spec: q.weightSpec })),
         bands: bands.map((b) => ({ id: b.id, name: b.name, kg: b.kgEstimate })),
         bodyMetrics: bodyMetrics.map((m) => ({ id: m.id, name: m.name, unit: m.unit })),
-        exercises: exercises.map((e) => ({ id: e.id, name: e.name, cat: e.categoryId, mode: e.unilateralMode })),
+        threads: threads.map((t) => ({ id: t.id, name: t.name, unit: t.unit })),
+        exercises: exercises.map((e) => ({ id: e.id, name: e.name, cat: e.categoryId, eq: e.equipmentIds || [], mode: e.unilateralMode })),
         routines: routines.map((r) => ({ id: r.id, name: r.name, days: (r.days || []).map((d) => ({ id: d.id, name: d.name })) }))
       }
     };
 
     const aiPrompt = `KINETICOS COACH HANDOVER & TELEMETRY (${fromDate || 'start'} to ${toDate || 'now'}):\nReview my Coach Rolling Memory, 7d/30d Anatomical Heatmap Load, recent sessions/sets (with exact row IDs), and body/jump progression. Respond with your coaching analysis AND a ready-to-paste \`kineticos-patch-v4\` JSON block (including \`prescribe_day\` for my next workout and \`upsert_coach_memory\` so continuity stays intact).\n\n${PATCH_SCHEMA_DOC}\n\nSTATE & TELEMETRY:\n${JSON.stringify(jsonPayload, null, 2)}`;
 
-    return { tableRows, bodyLogs, markdown: mdLines.join('\n'), csv: csvLines.join('\n'), aiPrompt, jsonPayload };
+    return { tableRows, bodyLogs, dayEntries: relevantEntries, threads, markdown: mdLines.join('\n'), csv: csvLines.join('\n'), aiPrompt, jsonPayload };
   }
 
   // One-Tap 14-Day Handover Packet for any new chat
@@ -334,7 +363,7 @@
     if (fenceMatch) cleaned = fenceMatch[1].trim();
 
     const parsed = JSON.parse(cleaned);
-    if (!['kineticos-patch-v1', 'kineticos-patch-v2', 'kineticos-patch-v3', 'kineticos-patch-v4'].includes(parsed.schema) || !Array.isArray(parsed.ops)) {
+    if (!['kineticos-patch-v1', 'kineticos-patch-v2', 'kineticos-patch-v3', 'kineticos-patch-v4', 'kineticos-patch-v5'].includes(parsed.schema) || !Array.isArray(parsed.ops)) {
       throw new Error('JSON must have "schema": "kineticos-patch-v4" (or v1–v3) and an "ops" array.');
     }
     if (!parsed.ops.length) throw new Error('The "ops" array is empty.');
@@ -343,12 +372,14 @@
 
   async function previewPatch(patch) {
     const db = global.DB.db;
-    const [exList, catList, progList, bmList, bandList] = await Promise.all([
+    const [exList, catList, progList, bmList, bandList, eqList, thList] = await Promise.all([
       db.exercises.toArray(),
       db.categories.toArray(),
       db.routines.toArray(),
       db.bodyMetrics.toArray(),
-      db.bands.toArray()
+      db.bands.toArray(),
+      db.equipment.toArray(),
+      db.threads.toArray()
     ]);
 
     const knownEx = new Set(exList.map((e) => e.id));
@@ -356,6 +387,8 @@
     const knownProg = new Set(progList.map((p) => p.id));
     const knownBm = new Set(bmList.map((m) => m.id));
     const knownBand = new Set(bandList.map((b) => b.id));
+    const knownEq = new Set(eqList.map((q) => q.id));
+    const knownTh = new Set(thList.map((t) => t.id));
 
     const labels = {
       prescribe_day: (op) => `Prescribe Daily Log (${op.date || 'Today'}): "${op.title || 'Coach Plan'}" (${(op.exercises || []).length} exercises)`,
@@ -389,6 +422,12 @@
       delete_body_log: (op) => `Delete Body Entry: ${op.id}`,
       upsert_goal: (op) => `Goal: ${op.data?.metricType} → ${op.data?.targetValue}`,
       delete_goal: (op) => `Delete Goal: ${op.id}`,
+      upsert_equipment: (op) => `Equipment: ${op.data?.name || op.data?.id}`,
+      delete_equipment: (op) => `Delete Equipment: ${op.id}`,
+      upsert_thread: (op) => `Calendar Thread: ${op.data?.name || op.data?.id}`,
+      delete_thread: (op) => `Delete Thread: ${op.id}`,
+      upsert_day_entry: (op) => `Calendar Entry (${op.data?.date || 'Today'}): ${(op.data?.text || '').slice(0, 40)}`,
+      delete_day_entry: (op) => `Delete Calendar Entry: ${op.id}`,
       upsert_match_protocol: (op) => `Match Protocol: ${op.data?.name || op.data?.id}`,
       delete_snapshot: (op) => `Delete Snapshot: ${op.id}`,
       clear_snapshots: () => `Clear All Safety Snapshots`,
@@ -409,6 +448,16 @@
       if (op.action === 'upsert_routine' && op.data?.id) knownProg.add(op.data.id);
       if (op.action === 'upsert_body_metric' && op.data?.id) knownBm.add(op.data.id);
       if (op.action === 'upsert_band' && op.data?.id) knownBand.add(op.data.id);
+      if (op.action === 'upsert_equipment' && op.data?.id) knownEq.add(op.data.id);
+      if (op.action === 'upsert_thread' && op.data?.id) knownTh.add(op.data.id);
+      if (op.action === 'upsert_exercise' && Array.isArray(op.data?.equipmentIds)) {
+        for (const eqId of op.data.equipmentIds) {
+          if (!knownEq.has(eqId)) warnings.push(`Unknown equipmentId: ${eqId}`);
+        }
+      }
+      if (op.action === 'upsert_day_entry' && op.data?.threadId && !knownTh.has(op.data.threadId)) {
+        warnings.push(`Unknown threadId: ${op.data.threadId}`);
+      }
 
       if (op.action === 'prescribe_day') {
         for (const item of (op.exercises || [])) {
@@ -638,6 +687,35 @@
         case 'delete_body_log': if (op.id) { await db.bodyLogs.delete(op.id); appliedCount++; } break;
         case 'upsert_goal': if (op.data?.id) { await db.goals.put(op.data); appliedCount++; } break;
         case 'delete_goal': if (op.id) { await db.goals.delete(op.id); appliedCount++; } break;
+        case 'upsert_equipment':
+          if (op.data?.id) {
+            const exEq = await db.equipment.get(op.data.id);
+            await db.equipment.put({ category: 'Gear', weightSpec: '', status: 'Active', notes: '', sortOrder: 99, ...(exEq || {}), ...op.data });
+            appliedCount++;
+          }
+          break;
+        case 'delete_equipment': if (op.id) { await global.DB.deleteEquipmentClean(op.id); appliedCount++; } break;
+        case 'upsert_thread':
+          if (op.data?.id) {
+            const exTh = await db.threads.get(op.data.id);
+            await db.threads.put({ group: 'Recovery/Body', unit: '', status: 'active', color: '#A855F7', sortOrder: 99, ...(exTh || {}), ...op.data });
+            appliedCount++;
+          }
+          break;
+        case 'delete_thread': if (op.id) { await global.DB.deleteThreadClean(op.id); appliedCount++; } break;
+        case 'upsert_day_entry':
+          if (op.data?.date) {
+            const id = op.data.id || global.DB.uid('de');
+            const exDe = op.data.id ? await db.dayEntries.get(op.data.id) : null;
+            await db.dayEntries.put({
+              id, date: op.data.date, threadId: null, kind: 'highlight', value: null,
+              text: '', pinned: false, audited: true, createdAt: exDe?.createdAt || Date.now(),
+              ...(exDe || {}), ...op.data, id
+            });
+            appliedCount++;
+          }
+          break;
+        case 'delete_day_entry': if (op.id) { await db.dayEntries.delete(op.id); appliedCount++; } break;
         case 'upsert_match_protocol': if (op.data?.id) { await db.matchProtocols.put(op.data); appliedCount++; } break;
         case 'delete_snapshot': if (op.id) { await db.snapshots.delete(op.id); appliedCount++; } break;
         case 'clear_snapshots': await db.snapshots.clear(); appliedCount++; break;
@@ -647,6 +725,50 @@
 
     await global.DB.touchModified();
     return { appliedCount, snapshotId: snap.id };
+  }
+
+
+  function openPrintableReport(ext, fromDate, toDate) {
+    const escH = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const thMap = Object.fromEntries((ext.threads || []).map((t) => [t.id, t]));
+    const win = window.open('', '_blank');
+    if (!win) throw new Error('Pop-up blocked. Allow pop-ups to print/save PDF.');
+
+    const html = `<!DOCTYPE html>
+<html><head><meta charset="utf-8" /><title>KineticOS Report (${escH(fromDate)} to ${escH(toDate)})</title>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; color: #0F172A; padding: 24px; max-width: 960px; margin: 0 auto; line-height: 1.45; }
+  h1 { margin: 0 0 4px; font-size: 22px; }
+  .sub { color: #475569; font-size: 13px; margin-bottom: 18px; }
+  h2 { font-size: 15px; margin: 22px 0 8px; border-bottom: 2px solid #14B8A6; padding-bottom: 4px; }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; margin-bottom: 14px; }
+  th, td { border: 1px solid #CBD5E1; padding: 6px 8px; text-align: left; }
+  th { background: #F1F5F9; font-weight: 700; }
+  .print-btn { background: #14B8A6; color: #fff; border: none; padding: 8px 14px; border-radius: 6px; font-weight: 600; cursor: pointer; margin-bottom: 14px; }
+  @media print { .print-btn { display: none; } body { padding: 0; } }
+</style></head><body>
+  <button class="print-btn" onclick="window.print()">Print / Save as PDF</button>
+  <h1>KineticOS Training & Context Report</h1>
+  <div class="sub">Range: ${escH(fromDate || 'Start')} → ${escH(toDate || 'Now')} · Generated ${new Date().toLocaleString()}</div>
+
+  <h2>1. Completed Workouts (${ext.tableRows.length} exercise logs)</h2>
+  <table><thead><tr><th>Date</th><th>Time</th><th>Dur</th><th>Exercise</th><th>Sets</th><th>Detail</th><th>Top</th><th>RIR</th><th>Tags</th></tr></thead>
+  <tbody>${ext.tableRows.length ? ext.tableRows.map((r) => `<tr><td>${escH(r.date)}</td><td>${escH(r.sessionTime)}</td><td>${escH(r.duration)}</td><td>${escH(r.exercise)}</td><td>${r.setsCount}</td><td>${escH(r.setsDetail)}</td><td>${escH(r.topLoad)}</td><td>${escH(r.avgRir)}</td><td>${escH(r.tags)}</td></tr>`).join('') : '<tr><td colspan="9">No workout sets in range.</td></tr>'}</tbody></table>
+
+  <h2>2. Calendar Highlights, Events & Linked Threads (${(ext.dayEntries || []).length})</h2>
+  <table><thead><tr><th>Date</th><th>Thread / Kind</th><th>Value</th><th>Note</th></tr></thead>
+  <tbody>${(ext.dayEntries || []).length ? ext.dayEntries.map((e) => {
+    const th = e.threadId ? thMap[e.threadId] : null;
+    return `<tr><td>${escH(e.date)}</td><td>${escH(th ? th.name : (e.kind || 'highlight'))}</td><td>${e.value != null ? escH(e.value + (th?.unit ? ' ' + th.unit : '')) : '—'}</td><td>${escH(e.text)}</td></tr>`;
+  }).join('') : '<tr><td colspan="4">No calendar notes in range.</td></tr>'}</tbody></table>
+
+  <h2>3. Body & Athletic Measurements (${(ext.bodyLogs || []).length})</h2>
+  <table><thead><tr><th>Date</th><th>Metric</th><th>Value</th></tr></thead>
+  <tbody>${(ext.bodyLogs || []).length ? ext.jsonPayload.bodyLogs.map((l) => `<tr><td>${escH(l.date)}</td><td>${escH(l.metric)}</td><td>${escH(l.value)} ${escH(l.unit)}</td></tr>`).join('') : '<tr><td colspan="3">No body entries in range.</td></tr>'}</tbody></table>
+</body></html>`;
+    win.document.open();
+    win.document.write(html);
+    win.document.close();
   }
 
   global.AIBridge = {
@@ -659,6 +781,7 @@
     buildSystemManual,
     parsePatchInput,
     previewPatch,
-    applyPatch
+    applyPatch,
+    openPrintableReport
   };
 })(window);

@@ -45,6 +45,9 @@
     calSelectedDate: null,
     calFilterCategory: '',
     calFilterExercise: '',
+    calShowWorkouts: true,
+    calShowPlans: true,
+    calShowNotes: true,
     graphExerciseId: '',
     graphType: 'est_1rm',
     graphExactReps: 8,
@@ -1453,17 +1456,23 @@
   }
 
   async function openDossierModal(exId) {
-    const ex = await global.DB.db.exercises.get(exId);
+    const [ex, eqList] = await Promise.all([
+      global.DB.db.exercises.get(exId),
+      global.DB.db.equipment.toArray()
+    ]);
     if (!ex) return;
+    const eqMap = Object.fromEntries(eqList.map((q) => [q.id, q]));
     const mediaHTML = await buildMediaBlockHTML(ex);
     const d = ex.dossier || {};
     const muscles = [
       ...(ex.primaryMuscles || []).map((m) => `<span class="badge badge-teal">${esc(global.AnatomyAtlas.STRUCT_MAP[m]?.name || m)}</span>`),
       ...(ex.secondaryMuscles || []).map((m) => `<span class="badge">${esc(global.AnatomyAtlas.STRUCT_MAP[m]?.name || m)}</span>`)
     ].join(' ');
+    const eqBadges = (ex.equipmentIds || []).map((id) => eqMap[id] ? `<span class="badge badge-purple">⚙️ ${esc(eqMap[id].name)}</span>` : '').filter(Boolean).join(' ');
     openModal(ex.name, `
       ${mediaHTML}
       ${d.target ? `<div class="badge badge-teal" style="margin-bottom:10px;">${esc(d.target)}</div>` : ''}
+      ${eqBadges ? `<div style="display:flex;flex-wrap:wrap;gap:5px;margin-bottom:8px;">${eqBadges}</div>` : ''}
       ${muscles ? `<div style="display:flex;flex-wrap:wrap;gap:5px;margin-bottom:12px;">${muscles}</div>` : ''}
       ${d.setup ? `<div class="form-group"><div class="form-label">SETUP</div><div>${esc(d.setup)}</div></div>` : ''}
       ${d.execution ? `<div class="form-group"><div class="form-label">EXECUTION</div><div>${esc(d.execution)}</div></div>` : ''}
@@ -1478,9 +1487,10 @@
   }
 
   async function openExerciseEditorModal(exId = null) {
-    const [ex, categories] = await Promise.all([
+    const [ex, categories, eqList] = await Promise.all([
       exId ? global.DB.db.exercises.get(exId) : Promise.resolve(null),
-      global.DB.db.categories.orderBy('sortOrder').toArray()
+      global.DB.db.categories.orderBy('sortOrder').toArray(),
+      global.DB.db.equipment.orderBy('sortOrder').toArray()
     ]);
     const e = ex || {
       id: '', name: '', categoryId: categories[0]?.id || '', isFavorite: false,
@@ -1511,6 +1521,7 @@
           <div class="form-group"><label class="form-label">Custom Unit</label><input type="text" name="customUnit" class="input mono" value="${esc(e.customUnit || 'cm')}" placeholder="cm / km" /></div>
         </div>
         <div class="form-group"><label class="form-label">Tracking Fields</label><div style="display:flex;flex-wrap:wrap;gap:6px;">${trackList.map(([k, lbl]) => `<label class="chip ${t[k] ? 'active' : ''}" style="cursor:pointer;"><input type="checkbox" name="track_${k}" ${t[k] ? 'checked' : ''} style="display:none;" onchange="this.parentElement.classList.toggle('active', this.checked)" />${lbl}</label>`).join('')}</div></div>
+        <div class="form-group"><label class="form-label">Linked Equipment (Custom Gear)</label><div style="display:flex;flex-wrap:wrap;gap:6px;" id="ex-ed-eq-wrap">${eqList.length ? eqList.map((q) => { const sel = (e.equipmentIds || []).includes(q.id); return `<label class="chip ${sel ? 'active' : ''}" style="cursor:pointer;"><input type="checkbox" name="eq_id" value="${q.id}" ${sel ? 'checked' : ''} style="display:none;" onchange="this.parentElement.classList.toggle('active', this.checked)" />${esc(q.name)}</label>`; }).join('') : '<span class="text-xs muted">Add equipment in Settings first.</span>'}</div></div>
         <div class="form-group"><label class="form-label">Demo Media (Optional)</label><div class="form-grid-2"><select name="mediaType" id="ex-ed-media-type" class="select"><option value="" ${!e.media ? 'selected' : ''}>None</option><option value="youtube" ${e.media?.type === 'youtube' ? 'selected' : ''}>YouTube URL</option><option value="url" ${e.media?.type === 'url' ? 'selected' : ''}>Direct Image/GIF/MP4 URL</option><option value="blob" ${e.media?.type === 'blob' ? 'selected' : ''}>Offline Local File</option></select><input type="text" name="mediaValue" id="ex-ed-media-val" class="input" value="${esc(e.media?.value || '')}" placeholder="URL..." /></div><input type="file" id="ex-ed-media-file" accept="image/*,video/*" class="input" style="margin-top:6px;padding:6px;" /></div>
         <div class="form-group"><label class="form-label">Anatomical Atlas IDs</label><div class="form-grid-2"><input type="text" name="primaryMuscles" class="input mono text-xs" value="${esc((e.primaryMuscles || []).join(', '))}" placeholder="Primary" /><input type="text" name="secondaryMuscles" class="input mono text-xs" value="${esc((e.secondaryMuscles || []).join(', '))}" placeholder="Secondary" /></div></div>
         <div class="form-group"><label class="form-label">Active Timer Preset</label><div class="form-grid-3"><select name="timerMode" class="select"><option value="" ${!tp.mode ? 'selected' : ''}>None</option><option value="hold" ${tp.mode === 'hold' ? 'selected' : ''}>Hold</option><option value="interval" ${tp.mode === 'interval' ? 'selected' : ''}>Interval</option><option value="breathing" ${tp.mode === 'breathing' ? 'selected' : ''}>Breathing</option><option value="tempo" ${tp.mode === 'tempo' ? 'selected' : ''}>Tempo</option></select><input type="text" name="timerLabel" class="input" value="${esc(tp.label || '')}" placeholder="Label" /><input type="number" name="timerCycles" class="input mono" value="${tp.cycles || 1}" /></div><input type="text" name="timerPhases" class="input mono text-xs" style="margin-top:6px;" value="${esc((tp.phases || []).map((p) => `${p.name}:${p.sec}`).join(', '))}" placeholder="Phases: Hold:45" /></div>
@@ -1553,9 +1564,11 @@
     else if (fd.get('mediaType') !== 'blob') media = fd.get('mediaValue')?.trim() ? { type: fd.get('mediaType'), value: fd.get('mediaValue').trim() } : null;
 
     const parseList = (v) => (v || '').split(',').map((s) => s.trim()).filter(Boolean);
+    const equipmentIds = fd.getAll('eq_id').filter(Boolean);
     await global.DB.db.exercises.put({
       createdAt: existing?.createdAt || Date.now(),
       ...(existing || {}), id: exId, name, categoryId: fd.get('categoryId'),
+      equipmentIds,
       unilateralMode: fd.get('unilateralMode') || 'bilateral',
       defaultRestSec: Number(fd.get('defaultRestSec')) || 60,
       weightIncrement: Number(fd.get('weightIncrement')) || 2.5,
@@ -1645,11 +1658,13 @@
         ` : '<div class="empty-state"><p>Create your first Routine above.</p></div>'}
       `;
     } else if (sub === 'exercises-db') {
-      const [allEx, categories] = await Promise.all([
+      const [allEx, categories, eqList] = await Promise.all([
         global.DB.db.exercises.toArray(),
-        global.DB.db.categories.orderBy('sortOrder').toArray()
+        global.DB.db.categories.orderBy('sortOrder').toArray(),
+        global.DB.db.equipment.toArray()
       ]);
       const catMap = Object.fromEntries(categories.map((c) => [c.id, c]));
+      const eqMap = Object.fromEntries(eqList.map((q) => [q.id, q]));
       const structMap = global.AnatomyAtlas ? global.AnatomyAtlas.STRUCT_MAP : {};
 
       let filtered = allEx.filter((ex) => !AppState.exDbCategory || ex.categoryId === AppState.exDbCategory);
@@ -1690,7 +1705,8 @@
             const cat = catMap[ex.categoryId];
             const muscleNames = [...(ex.primaryMuscles || []), ...(ex.secondaryMuscles || [])]
               .map((m) => (structMap[m]?.name || m)).join(' ');
-            const searchBlob = `${ex.name} ${cat ? cat.name : ''} ${muscleNames}`.toLowerCase();
+            const eqNames = (ex.equipmentIds || []).map((id) => eqMap[id]?.name || '').join(' ');
+            const searchBlob = `${ex.name} ${cat ? cat.name : ''} ${muscleNames} ${eqNames}`.toLowerCase();
             const isHidden = qLower && !searchBlob.includes(qLower);
             return `
               <div class="card ex-db-item ${isHidden ? 'hidden' : ''}" data-search="${esc(searchBlob)}" style="padding:10px 12px;margin-bottom:8px;display:flex;align-items:center;justify-content:space-between;gap:8px;">
@@ -1843,7 +1859,7 @@
     const sub = AppState.subtabs.analytics;
     document.querySelectorAll('#view-analytics .subtab').forEach((b) => b.classList.toggle('active', b.getAttribute('data-subtab') === sub));
     const vp = document.getElementById('analytics-viewport');
-    const [exercises, categories, allSetsRaw, sessions, workoutsAll, bands, goals, bodyLogs] = await Promise.all([
+    const [exercises, categories, allSetsRaw, sessions, workoutsAll, bands, goals, bodyLogs, threads, dayEntries] = await Promise.all([
       global.DB.db.exercises.orderBy('name').toArray(),
       global.DB.db.categories.toArray(),
       global.DB.db.sets.toArray(),
@@ -1851,8 +1867,11 @@
       global.DB.db.workouts.toArray(),
       global.DB.db.bands.toArray(),
       global.DB.db.goals.toArray(),
-      global.DB.db.bodyLogs.orderBy('date').toArray()
+      global.DB.db.bodyLogs.orderBy('date').toArray(),
+      global.DB.db.threads.orderBy('sortOrder').toArray(),
+      global.DB.db.dayEntries.toArray()
     ]);
+    const thMap = Object.fromEntries(threads.map((t) => [t.id, t]));
     const sets = allSetsRaw.filter((s) => s.completed !== false);
     const workoutByDate = Object.fromEntries(workoutsAll.map((w) => [w.date, w]));
     const exMap = Object.fromEntries(exercises.map((e) => [e.id, e]));
@@ -1887,17 +1906,28 @@
         }
       }
 
+      const entriesByDate = {};
+      for (const e of dayEntries) (entriesByDate[e.date] ||= []).push(e);
+
       let cells = '';
       for (let i = 0; i < firstDay; i++) cells += `<div class="cal-cell dim"></div>`;
       for (let d = 1; d <= daysInMonth; d++) {
         const iso = `${monthPrefix}-${String(d).padStart(2, '0')}`;
-        const info = byDate[iso];
+        const info = AppState.calShowWorkouts ? byDate[iso] : null;
         const cnt = info ? info.sets.length : 0;
         const plan = workoutByDate[iso]?.prescription;
-        const hasPlan = Boolean(plan && !plan.completed && cnt === 0);
+        const hasPlan = AppState.calShowPlans && Boolean(plan && !plan.completed && cnt === 0);
+        const dayNotes = AppState.calShowNotes ? (entriesByDate[iso] || []) : [];
+        const hasNote = dayNotes.length > 0;
         cells += `
-          <div class="cal-cell ${iso === today ? 'today' : ''} ${cnt ? 'has-workout' : (hasPlan ? 'has-plan' : '')} ${AppState.calSelectedDate === iso ? 'selected-cal' : ''}" data-action="select-cal-date" data-date="${iso}">
-            <div style="display:flex;justify-content:space-between;align-items:center;"><span class="mono text-xs">${d}</span>${cnt ? `<span class="cal-set-count mono">${cnt}</span>` : (hasPlan ? `<span class="cal-plan-pill mono">PLAN</span>` : '')}</div>
+          <div class="cal-cell ${iso === today ? 'today' : ''} ${cnt ? 'has-workout' : (hasPlan ? 'has-plan' : '')} ${hasNote ? 'has-note' : ''} ${AppState.calSelectedDate === iso ? 'selected-cal' : ''}" data-action="select-cal-date" data-date="${iso}">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:2px;">
+              <span class="mono text-xs">${d}</span>
+              <span style="display:inline-flex;align-items:center;gap:3px;">
+                ${hasNote ? `<span class="cal-note-pin" title="${dayNotes.length} note(s)"></span>` : ''}
+                ${cnt ? `<span class="cal-set-count mono">${cnt}</span>` : (hasPlan ? `<span class="cal-plan-pill mono">PLAN</span>` : '')}
+              </span>
+            </div>
             <div class="cal-dots">${(info ? [...info.colors] : []).slice(0, 5).map((col) => `<span class="cal-dot" style="background:${col}"></span>`).join('')}</div>
           </div>
         `;
@@ -1916,6 +1946,30 @@
           Object.entries(grouped).map(([exId, list]) => `<div style="padding:7px 0;border-bottom:1px solid var(--border-subtle);"><strong class="text-sm">${esc(exMap[exId]?.name || exId)}</strong><div class="text-xs mono muted">${list.map((s) => formatSetBrief(s, bandMap, exMap[exId])).join(' · ')}</div></div>`).join('');
       }
 
+      const selNotes = (entriesByDate[AppState.calSelectedDate] || []).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+      const notesHTML = selNotes.length ? selNotes.map((ne) => {
+        const th = ne.threadId ? thMap[ne.threadId] : null;
+        const isRaw = ne.kind === 'raw_dump';
+        return `
+          <div class="thread-entry-card ${isRaw ? 'raw-dump' : ''} ${ne.pinned ? 'pinned-entry' : ''}">
+            <div style="display:flex;justify-content:space-between;align-items:start;gap:8px;">
+              <div style="display:flex;flex-wrap:wrap;gap:5px;align-items:center;">
+                ${th ? `<button class="badge badge-purple" style="border:none;cursor:pointer;" data-action="open-thread-timeline" data-th-id="${th.id}">🔗 ${esc(th.name)}</button>` : `<span class="badge ${isRaw ? 'badge-amber' : 'badge-info'}">${isRaw ? 'RAW DUMP' : esc(ne.kind || 'Highlight')}</span>`}
+                ${ne.value != null && ne.value !== '' ? `<span class="badge badge-teal mono">${ne.value}${th?.unit ? ' ' + esc(th.unit) : ''}</span>` : ''}
+                ${ne.pinned ? `<span class="badge badge-purple">📌 Pinned</span>` : ''}
+              </div>
+              <div style="display:flex;gap:2px;flex-shrink:0;">
+                <button class="icon-btn xs" data-action="open-day-entry-modal" data-de-id="${ne.id}" data-date="${ne.date}"><i data-lucide="pencil"></i></button>
+                <button class="icon-btn xs danger" data-action="delete-day-entry" data-de-id="${ne.id}"><i data-lucide="trash-2"></i></button>
+              </div>
+            </div>
+            <div class="text-sm" style="margin-top:5px;">${esc(ne.text)}</div>
+          </div>
+        `;
+      }).join('') : '<p class="text-xs muted" style="margin:4px 0 0;">No highlights, events, or thread logs on this date.</p>';
+
+      const rawCount = dayEntries.filter((e) => e.kind === 'raw_dump' && !e.audited).length;
+
       vp.innerHTML = `
         <div class="cal-summary-strip">
           <div class="cal-stat-box"><div class="cal-stat-val mono">${monthDays.size}</div><div class="text-xs muted">Active Days</div></div>
@@ -1928,6 +1982,12 @@
             <strong>${monthLabel}</strong>
             <button class="icon-btn sm" data-action="cal-next"><i data-lucide="chevron-right"></i></button>
           </div>
+          <div class="cal-layer-bar">
+            <button class="chip ${AppState.calShowWorkouts ? 'active' : ''}" data-action="toggle-cal-layer" data-layer="calShowWorkouts">Workouts</button>
+            <button class="chip ${AppState.calShowPlans ? 'active' : ''}" data-action="toggle-cal-layer" data-layer="calShowPlans">Plans</button>
+            <button class="chip ${AppState.calShowNotes ? 'active' : ''}" data-action="toggle-cal-layer" data-layer="calShowNotes">Notes & Threads</button>
+            <button class="btn btn-sm btn-secondary" style="margin-left:auto;" data-action="open-threads-manager"><i data-lucide="git-branch"></i> Threads (${threads.length})${rawCount ? ` · ${rawCount} Raw` : ''}</button>
+          </div>
           <div class="form-grid-2" style="margin-bottom:10px;">
             <select id="cal-cat-filter" class="select"><option value="">All Categories</option>${categories.map((c) => `<option value="${c.id}" ${AppState.calFilterCategory === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>
             <select id="cal-ex-filter" class="select"><option value="">All Exercises</option>${exercises.map((e) => `<option value="${e.id}" ${AppState.calFilterExercise === e.id ? 'selected' : ''}>${esc(e.name)}</option>`).join('')}</select>
@@ -1936,10 +1996,20 @@
         </div>
         <div class="card">
           <div class="card-header" style="margin-bottom:6px;">
-            <strong>${formatDateHuman(AppState.calSelectedDate)} (${AppState.calSelectedDate})</strong>
+            <strong>Training · ${formatDateHuman(AppState.calSelectedDate)} (${AppState.calSelectedDate})</strong>
             <button class="btn btn-sm btn-primary" data-action="jump-to-date" data-date="${AppState.calSelectedDate}">Open Full Log</button>
           </div>
           ${previewHTML}
+        </div>
+        <div class="card">
+          <div class="card-header" style="margin-bottom:8px;flex-wrap:wrap;">
+            <strong>Highlights, Events & Threads</strong>
+            <div style="display:flex;gap:6px;">
+              <button class="btn btn-sm btn-secondary" data-action="open-day-entry-modal" data-date="${AppState.calSelectedDate}" data-kind="raw_dump">+ Raw Dump</button>
+              <button class="btn btn-sm btn-primary" data-action="open-day-entry-modal" data-date="${AppState.calSelectedDate}" data-kind="thread_log">+ Note / Thread</button>
+            </div>
+          </div>
+          ${notesHTML}
         </div>
       `;
     } else if (sub === 'graphs-view') {
@@ -2142,6 +2212,7 @@
         <button class="btn btn-sm btn-primary" data-action="copy-ext-ai">Copy AI Analysis Prompt + JSON</button>
         <button class="btn btn-sm btn-secondary" data-action="copy-ext-md">Copy Markdown Table</button>
         <button class="btn btn-sm btn-ghost" data-action="dl-ext-csv">Download CSV</button>
+        <button class="btn btn-sm btn-secondary" data-action="print-ext-pdf"><i data-lucide="printer"></i> Print / Save PDF</button>
       </div>
       <div class="extract-table-wrap">
         <table class="extract-table mono">
@@ -2157,12 +2228,14 @@
   // ==========================================================================
   async function renderSettingsView() {
     const vp = document.getElementById('settings-viewport');
-    const [cfg, bands, qTags] = await Promise.all([
+    const [cfg, bands, qTags, equipment] = await Promise.all([
       global.DB.getUIConfig(),
       global.DB.db.bands.orderBy('sortOrder').toArray(),
-      global.DB.db.qualityTags.orderBy('sortOrder').toArray()
+      global.DB.db.qualityTags.orderBy('sortOrder').toArray(),
+      global.DB.db.equipment.orderBy('sortOrder').toArray()
     ]);
     const syncCfg = global.SyncEngine.getConfig();
+    const mirrorCfg = global.SheetsMirror ? global.SheetsMirror.getConfig() : { enabled: false, url: '', secret: '', lastSyncedAt: 0, lastError: '' };
     const pTabs = cfg.progressSubtabs || {};
 
     vp.innerHTML = `
@@ -2178,6 +2251,19 @@
           <button class="btn btn-sm btn-secondary" data-action="force-pull-sync">Force Pull Remote</button>
         </div>
         <div class="text-xs mono" style="padding:8px 10px;border-radius:8px;background:var(--bg-input);color:${syncCfg.lastError ? 'var(--danger)' : 'var(--text-secondary)'};">${syncCfg.lastError ? `Error: ${esc(syncCfg.lastError)}` : (syncCfg.lastSyncedAt ? `Synced: ${new Date(syncCfg.lastSyncedAt).toLocaleString()} · Gist: ${esc(syncCfg.gistId || 'None')}` : 'Not synced yet.')}</div>
+      </div>
+
+      <div class="card" style="border-color:rgba(20,184,166,0.35);">
+        <h3 class="card-title" style="margin-bottom:6px;"><i data-lucide="sheet"></i> Google Sheet Live Mirror (AI Brain)</h3>
+        <p class="text-xs muted" style="margin:0 0 10px;">One-way mirror to your private <strong>KineticOS Live Mirror</strong> Sheet so Gemini can read your full live state in any chat.</p>
+        <div class="form-group"><label class="form-label">Apps Script Web App URL (ends in /exec)</label><input type="url" id="mirror-url-input" class="input mono text-xs" value="${esc(mirrorCfg.url || '')}" placeholder="https://script.google.com/macros/s/.../exec" /></div>
+        <div class="form-group"><label class="form-label">Secret Passcode</label><input type="password" id="mirror-secret-input" class="input mono" value="${esc(mirrorCfg.secret || '')}" placeholder="Your SECRET_KEY from Apps Script" /></div>
+        <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px;">
+          <label class="chip ${mirrorCfg.enabled ? 'active' : ''}"><input type="checkbox" id="mirror-enabled-toggle" ${mirrorCfg.enabled ? 'checked' : ''} style="display:none;" onchange="this.parentElement.classList.toggle('active', this.checked)" />Enable Auto-Mirror</label>
+          <button class="btn btn-sm btn-primary" data-action="save-sheets-mirror-config">Save & Test Ping</button>
+          <button class="btn btn-sm btn-secondary" data-action="push-sheets-mirror-now">Push Full Mirror Now</button>
+        </div>
+        <div class="text-xs mono" style="padding:8px 10px;border-radius:8px;background:var(--bg-input);color:${mirrorCfg.lastError ? 'var(--danger)' : 'var(--text-secondary)'};">${mirrorCfg.lastError ? `Error: ${esc(mirrorCfg.lastError)}` : (mirrorCfg.lastSyncedAt ? `Mirrored ${mirrorCfg.lastTabsCount || 10} tabs: ${new Date(mirrorCfg.lastSyncedAt).toLocaleString()}` : 'Not mirrored yet.')}</div>
       </div>
 
       <div class="card">
@@ -2206,6 +2292,11 @@
       <div class="card">
         <div class="card-header"><h3 class="card-title">Barbell & Plate Inventory</h3><button class="btn btn-sm btn-secondary" data-action="open-barbell-editor">Edit Plates</button></div>
         <div class="text-xs mono muted">Barbell: ${cfg.barbellWeight} ${cfg.weightUnit} · Plates: ${(cfg.plates || []).map((p) => `${p.count}×${p.weight}`).join(', ')}</div>
+      </div>
+
+      <div class="card">
+        <div class="card-header"><h3 class="card-title">Custom Equipment Inventory (${equipment.length})</h3><button class="btn btn-sm btn-primary" data-action="open-equipment-editor">+ Add Gear</button></div>
+        ${equipment.length ? equipment.map((q) => `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:7px 0;border-bottom:1px solid var(--border-subtle);"><div style="min-width:0;flex:1;cursor:pointer;" data-action="open-equipment-editor" data-eq-id="${q.id}"><div><strong>${esc(q.name)}</strong> <span class="badge">${esc(q.category || 'Gear')}</span>${q.weightSpec ? ` <span class="badge badge-teal mono">${esc(q.weightSpec)}</span>` : ''}</div>${q.notes ? `<div class="text-xs muted">${esc(q.notes)}</div>` : ''}</div><div style="display:flex;gap:4px;"><button class="icon-btn xs" data-action="open-equipment-editor" data-eq-id="${q.id}"><i data-lucide="pencil"></i></button><button class="icon-btn xs danger" data-action="delete-equipment" data-eq-id="${q.id}"><i data-lucide="trash-2"></i></button></div></div>`).join('') : '<p class="text-xs muted">Add your home gear (book backpack, pull-up station, skipping rope, etc.) to link with exercises.</p>'}
       </div>
 
       <div class="card">
@@ -2713,6 +2804,242 @@
       case 'run-data-extract': { AppState.extractFrom = document.getElementById('ext-from')?.value || ''; AppState.extractTo = document.getElementById('ext-to')?.value || ''; AppState.lastExtract = await global.AIBridge.extractData({ fromDate: AppState.extractFrom, toDate: AppState.extractTo, includeSessions: true, includeSets: true, includeBody: true, includeGoals: true }); const slot = document.getElementById('ext-output-slot'); if (slot) slot.innerHTML = renderExtractOutputHTML(AppState.lastExtract); toast(`Extracted ${AppState.lastExtract.tableRows.length} rows`); break; }
       case 'copy-ext-ai': if (AppState.lastExtract) await copyText(AppState.lastExtract.aiPrompt); break;
       case 'copy-ext-md': if (AppState.lastExtract) await copyText(AppState.lastExtract.markdown); break;
+      // v5.0: Google Sheet Live Mirror
+      case 'save-sheets-mirror-config': {
+        if (!global.SheetsMirror) return;
+        global.SheetsMirror.saveConfig({
+          url: (document.getElementById('mirror-url-input')?.value || '').trim(),
+          secret: (document.getElementById('mirror-secret-input')?.value || '').trim(),
+          enabled: Boolean(document.getElementById('mirror-enabled-toggle')?.checked),
+          lastError: ''
+        });
+        toast('Testing Apps Script connection...');
+        const ping = await global.SheetsMirror.testConnection();
+        await renderSettingsView();
+        toast(ping.ok ? `Connected to ${ping.sheet}! Tap "Push Full Mirror Now"` : `Ping failed: ${ping.error}`, 5000);
+        break;
+      }
+      case 'push-sheets-mirror-now': {
+        if (!global.SheetsMirror) return;
+        toast('Pushing all 10 tabs to Google Sheet...');
+        const res = await global.SheetsMirror.pushNow();
+        await renderSettingsView();
+        toast(res.ok ? `Mirrored ${res.updated.length} tabs to Google Sheet!` : `Mirror error: ${res.error}`, 5000);
+        break;
+      }
+
+      // v5.0: Custom Equipment Inventory CRUD
+      case 'open-equipment-editor': {
+        const eqId = el.getAttribute('data-eq-id');
+        const q = eqId ? await global.DB.db.equipment.get(eqId) : null;
+        openModal(q ? 'Edit Equipment' : 'Add Custom Equipment', `
+          <form id="eq-ed-form" data-eq-id="${q?.id || ''}">
+            <div class="form-group"><label class="form-label">Equipment Name</label><input name="name" class="input" value="${esc(q?.name || '')}" placeholder="e.g. Book-Loaded Backpack, Water Jug, Cylinder" required /></div>
+            <div class="form-grid-2">
+              <div class="form-group"><label class="form-label">Category</label><select name="category" class="select">${['Load', 'Station', 'Prop', 'Cardio', 'Band', 'Other'].map((c) => `<option ${q?.category === c ? 'selected' : ''}>${c}</option>`).join('')}</select></div>
+              <div class="form-group"><label class="form-label">Status</label><select name="status" class="select">${['Active', 'Modified/Damaged', 'Retired'].map((s) => `<option ${q?.status === s ? 'selected' : ''}>${s}</option>`).join('')}</select></div>
+            </div>
+            <div class="form-group"><label class="form-label">Weight / Spec (Optional)</label><input name="weightSpec" class="input mono" value="${esc(q?.weightSpec || '')}" placeholder="e.g. Adjustable 4–18 kg, 14.2 kg" /></div>
+            <div class="form-group"><label class="form-label">Notes</label><textarea name="notes" class="textarea" style="min-height:56px;" placeholder="How you use it or grip options...">${esc(q?.notes || '')}</textarea></div>
+          </form>
+        `, `${q ? `<button class="btn btn-danger" style="margin-right:auto;" data-action="delete-equipment" data-eq-id="${q.id}">Delete</button>` : ''}<button class="btn btn-primary" data-action="save-equipment-form">Save</button>`);
+        break;
+      }
+      case 'save-equipment-form': {
+        const form = document.getElementById('eq-ed-form');
+        const fd = new FormData(form);
+        const name = (fd.get('name') || '').trim();
+        if (!name) { toast('Equipment name required'); return; }
+        const id = form.getAttribute('data-eq-id') || global.DB.uid('eq');
+        const ex = await global.DB.db.equipment.get(id);
+        await global.DB.db.equipment.put({
+          id, name, category: fd.get('category') || 'Load',
+          weightSpec: (fd.get('weightSpec') || '').trim(),
+          status: fd.get('status') || 'Active',
+          notes: (fd.get('notes') || '').trim(),
+          sortOrder: ex ? ex.sortOrder : 99
+        });
+        await global.DB.touchModified();
+        closeModal();
+        await renderSettingsView();
+        toast('Equipment saved');
+        break;
+      }
+      case 'delete-equipment': {
+        const id = el.getAttribute('data-eq-id');
+        if (!confirm('Delete this equipment and unlink it from exercises?')) return;
+        await global.DB.deleteEquipmentClean(id);
+        closeModal();
+        await renderSettingsView();
+        toast('Equipment deleted');
+        break;
+      }
+
+      // v5.0: Calendar Linked Threads, Day Entries & Raw Dumps
+      case 'toggle-cal-layer': {
+        const key = el.getAttribute('data-layer');
+        if (key in AppState) { AppState[key] = !AppState[key]; await renderAnalyticsView(); }
+        break;
+      }
+      case 'open-day-entry-modal': {
+        const deId = el.getAttribute('data-de-id');
+        const defDate = el.getAttribute('data-date') || AppState.calSelectedDate || global.DB.todayISO();
+        const defKind = el.getAttribute('data-kind') || 'thread_log';
+        const [entry, threads] = await Promise.all([
+          deId ? global.DB.db.dayEntries.get(deId) : Promise.resolve(null),
+          global.DB.db.threads.orderBy('sortOrder').toArray()
+        ]);
+        const kind = entry?.kind || defKind;
+        openModal(entry ? 'Edit Calendar Entry' : (kind === 'raw_dump' ? 'Quick Raw Dump (For AI Audit)' : 'Add Calendar Note / Thread Log'), `
+          <form id="de-ed-form" data-de-id="${entry?.id || ''}">
+            <div class="form-grid-2">
+              <div class="form-group"><label class="form-label">Date</label><input type="date" name="date" class="input mono" value="${entry?.date || defDate}" required /></div>
+              <div class="form-group"><label class="form-label">Entry Type</label>
+                <select name="kind" class="select">
+                  <option value="thread_log" ${kind === 'thread_log' ? 'selected' : ''}>Linked Thread Log</option>
+                  <option value="highlight" ${kind === 'highlight' ? 'selected' : ''}>Highlight / Memory</option>
+                  <option value="event" ${kind === 'event' ? 'selected' : ''}>Future Event / Plan</option>
+                  <option value="raw_dump" ${kind === 'raw_dump' ? 'selected' : ''}>Raw Dump (AI Audit Queue)</option>
+                </select>
+              </div>
+            </div>
+            <div class="form-grid-2">
+              <div class="form-group"><label class="form-label">Link to Thread (Optional)</label>
+                <select name="threadId" class="select">
+                  <option value="">None (Standalone)</option>
+                  ${threads.map((t) => `<option value="${t.id}" ${entry?.threadId === t.id ? 'selected' : ''}>${esc(t.name)}${t.unit ? ` (${esc(t.unit)})` : ''}</option>`).join('')}
+                </select>
+              </div>
+              <div class="form-group"><label class="form-label">Intensity / Number (Optional)</label><input type="number" step="0.5" name="value" class="input mono" value="${entry?.value ?? ''}" placeholder="e.g. 6 (out of 10)" /></div>
+            </div>
+            <div class="form-group"><label class="form-label">Note / Details</label><textarea name="text" class="textarea" style="min-height:84px;" placeholder="${kind === 'raw_dump' ? 'Dump anything messy here — Gemini will audit & organize it into clean linked threads...' : 'What happened, how did it feel, or what is planned?'}" required>${esc(entry?.text || '')}</textarea></div>
+            <label class="chip ${entry?.pinned ? 'active' : ''}" style="cursor:pointer;"><input type="checkbox" name="pinned" ${entry?.pinned ? 'checked' : ''} style="display:none;" onchange="this.parentElement.classList.toggle('active', this.checked)" />📌 Pin Important Item</label>
+          </form>
+        `, `${entry ? `<button class="btn btn-danger" style="margin-right:auto;" data-action="delete-day-entry" data-de-id="${entry.id}">Delete</button>` : ''}<button class="btn btn-ghost" data-action="close-modal">Cancel</button><button class="btn btn-primary" data-action="save-day-entry-form">Save</button>`);
+        break;
+      }
+      case 'save-day-entry-form': {
+        const form = document.getElementById('de-ed-form');
+        const fd = new FormData(form);
+        const text = (fd.get('text') || '').trim();
+        if (!text) { toast('Enter a note first'); return; }
+        const id = form.getAttribute('data-de-id') || global.DB.uid('de');
+        const ex = await global.DB.db.dayEntries.get(id);
+        const valRaw = fd.get('value');
+        const kind = fd.get('kind') || 'highlight';
+        await global.DB.db.dayEntries.put({
+          id,
+          date: fd.get('date') || global.DB.todayISO(),
+          threadId: fd.get('threadId') || null,
+          kind,
+          value: valRaw === '' || valRaw === null ? null : Number(valRaw),
+          text,
+          pinned: fd.get('pinned') === 'on',
+          audited: kind === 'raw_dump' ? false : true,
+          createdAt: ex?.createdAt || Date.now()
+        });
+        await global.DB.touchModified();
+        closeModal();
+        await renderAnalyticsView();
+        toast(kind === 'raw_dump' ? 'Raw dump saved for AI audit' : 'Calendar entry saved');
+        break;
+      }
+      case 'delete-day-entry': {
+        const id = el.getAttribute('data-de-id');
+        const b = await global.DB.db.dayEntries.get(id);
+        await global.DB.db.dayEntries.delete(id);
+        await global.DB.touchModified();
+        closeModal();
+        await renderAnalyticsView();
+        if (b) toast('Entry deleted', 5500, async () => { await global.DB.db.dayEntries.put(b); await global.DB.touchModified(); await renderAnalyticsView(); });
+        break;
+      }
+      case 'open-threads-manager': {
+        const [threads, entries] = await Promise.all([
+          global.DB.db.threads.orderBy('sortOrder').toArray(),
+          global.DB.db.dayEntries.toArray()
+        ]);
+        const rawEntries = entries.filter((e) => e.kind === 'raw_dump' && !e.audited).sort((a, b) => b.date.localeCompare(a.date));
+        openModal('Linked Threads & Notes Search', `
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;">
+            <span class="form-label" style="margin:0;">LINKED THREADS (${threads.length})</span>
+            <button class="btn btn-sm btn-primary" data-action="open-thread-editor">+ New Thread</button>
+          </div>
+          ${threads.length ? threads.map((t) => {
+            const cnt = entries.filter((e) => e.threadId === t.id).length;
+            return `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 10px;border:1px solid var(--border-subtle);border-radius:8px;margin-bottom:6px;"><div style="min-width:0;flex:1;cursor:pointer;" data-action="open-thread-timeline" data-th-id="${t.id}"><strong>🔗 ${esc(t.name)}</strong> <span class="badge">${esc(t.group)}</span> <span class="badge badge-teal mono">${cnt} logs</span></div><div style="display:flex;gap:3px;"><button class="icon-btn xs" data-action="open-thread-editor" data-th-id="${t.id}"><i data-lucide="pencil"></i></button><button class="icon-btn xs danger" data-action="delete-thread" data-th-id="${t.id}"><i data-lucide="trash-2"></i></button></div></div>`;
+          }).join('') : '<p class="text-xs muted">No threads yet (e.g. Right Knee Stiffness, Sleep Hours, Study Pace).</p>'}
+          ${rawEntries.length ? `<h4 class="form-label" style="margin-top:14px;color:var(--amber);">UNAUDITED RAW DUMPS (${rawEntries.length})</h4>${rawEntries.map((r) => `<div class="thread-entry-card raw-dump"><div class="text-xs mono muted">${r.date}</div><div class="text-sm">${esc(r.text)}</div></div>`).join('')}` : ''}
+        `);
+        break;
+      }
+      case 'open-thread-editor': {
+        const thId = el.getAttribute('data-th-id');
+        const t = thId ? await global.DB.db.threads.get(thId) : null;
+        openModal(t ? 'Edit Thread' : 'New Linked Thread', `
+          <form id="th-ed-form" data-th-id="${t?.id || ''}">
+            <div class="form-group"><label class="form-label">Thread Name</label><input name="name" class="input" value="${esc(t?.name || '')}" placeholder="e.g. Right Knee Stiffness, Sleep Hours" required /></div>
+            <div class="form-grid-2">
+              <div class="form-group"><label class="form-label">Group</label><select name="group" class="select">${['Recovery/Body', 'Event/Milestone', 'Study/Life', 'Idea/Gear'].map((g) => `<option ${t?.group === g ? 'selected' : ''}>${g}</option>`).join('')}</select></div>
+              <div class="form-group"><label class="form-label">Status</label><select name="status" class="select">${['active', 'monitoring', 'resolved'].map((s) => `<option ${t?.status === s ? 'selected' : ''}>${s}</option>`).join('')}</select></div>
+            </div>
+            <div class="form-group"><label class="form-label">Scale / Unit (Optional)</label><input name="unit" class="input mono" value="${esc(t?.unit || '')}" placeholder="e.g. 1-10, hrs, km (or leave blank)" /></div>
+          </form>
+        `, `<button class="btn btn-primary" data-action="save-thread-form">Save Thread</button>`);
+        break;
+      }
+      case 'save-thread-form': {
+        const form = document.getElementById('th-ed-form');
+        const fd = new FormData(form);
+        const name = (fd.get('name') || '').trim();
+        if (!name) return;
+        const id = form.getAttribute('data-th-id') || global.DB.uid('th');
+        const ex = await global.DB.db.threads.get(id);
+        await global.DB.db.threads.put({
+          id, name, group: fd.get('group') || 'Recovery/Body',
+          unit: (fd.get('unit') || '').trim(),
+          status: fd.get('status') || 'active',
+          color: ex?.color || '#A855F7',
+          sortOrder: ex ? ex.sortOrder : 99
+        });
+        await global.DB.touchModified();
+        closeModal();
+        await renderAnalyticsView();
+        toast('Thread saved');
+        break;
+      }
+      case 'delete-thread': {
+        if (!confirm('Delete this thread? (Linked calendar entries stay as standalone notes)')) return;
+        await global.DB.deleteThreadClean(el.getAttribute('data-th-id'));
+        closeModal();
+        await renderAnalyticsView();
+        toast('Thread deleted');
+        break;
+      }
+      case 'open-thread-timeline': {
+        const thId = el.getAttribute('data-th-id');
+        const [t, entries] = await Promise.all([
+          global.DB.db.threads.get(thId),
+          global.DB.db.dayEntries.where('threadId').equals(thId).toArray()
+        ]);
+        if (!t) return;
+        const sorted = entries.sort((a, b) => b.date.localeCompare(a.date));
+        openModal(`Thread · ${t.name}`, `
+          <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px;">
+            <span class="badge badge-purple">${esc(t.group)}</span>
+            <span class="badge">${esc(t.status)}</span>
+            ${t.unit ? `<span class="badge badge-teal mono">Unit: ${esc(t.unit)}</span>` : ''}
+          </div>
+          ${sorted.length ? sorted.map((e) => `<div class="thread-entry-card"><div style="display:flex;justify-content:space-between;align-items:center;"><strong class="mono text-xs">${e.date}</strong>${e.value != null && e.value !== '' ? `<span class="badge badge-teal mono">${e.value}${t.unit ? ' ' + esc(t.unit) : ''}</span>` : ''}</div><div class="text-sm" style="margin-top:4px;">${esc(e.text)}</div></div>`).join('') : '<p class="text-xs muted">No entries logged in this thread yet.</p>'}
+        `, `<button class="btn btn-primary" data-action="open-day-entry-modal" data-date="${global.DB.todayISO()}" data-kind="thread_log">+ Add Entry</button>`);
+        break;
+      }
+      case 'print-ext-pdf':
+        if (AppState.lastExtract) {
+          try { global.AIBridge.openPrintableReport(AppState.lastExtract, AppState.extractFrom, AppState.extractTo); }
+          catch (err) { toast(err.message, 4000); }
+        }
+        break;
       case 'dl-ext-csv': if (AppState.lastExtract) downloadFile(`KineticOS_Extract_${AppState.extractFrom}_${AppState.extractTo}.csv`, AppState.lastExtract.csv, 'text/csv'); break;
       case 'ai-export-builder': await copyText(await global.AIBridge.buildProgramBuilderBundle()); break;
       case 'ai-load-sample': { const ta = document.getElementById('ai-patch-input'); if (ta) ta.value = JSON.stringify(global.AIBridge.SAMPLE_TEST_PATCH, null, 2); await handleAction('ai-preview-patch', el, e); break; }
@@ -2753,7 +3080,7 @@
         } catch (err) { AppState.pendingPatch = null; applyBtn.classList.add('hidden'); box.innerHTML = `<div class="badge badge-danger">${esc(err.message)}</div>`; }
         break;
       }
-      case 'ai-apply-patch': { if (!AppState.pendingPatch) return; const res = await global.AIBridge.applyPatch(AppState.pendingPatch); AppState.pendingPatch = null; applyUIConfig(await global.DB.getUIConfig()); toast(`Applied ${res.appliedCount} changes`); await renderAIView(); break; }
+      case 'ai-apply-patch': { if (!AppState.pendingPatch) return; const res = await global.AIBridge.applyPatch(AppState.pendingPatch); AppState.pendingPatch = null; const ta = document.getElementById('ai-patch-input'); if (ta) ta.value = ''; applyUIConfig(await global.DB.getUIConfig()); toast(`Applied ${res.appliedCount} changes`); await renderAIView(); break; }
       case 'restore-snapshot': if (!confirm('Restore this snapshot?')) return; await global.DB.restoreSnapshot(el.getAttribute('data-snap-id')); applyUIConfig(await global.DB.getUIConfig()); toast('Snapshot restored'); await renderAIView(); break;
       case 'delete-snapshot': await global.DB.deleteSnapshot(el.getAttribute('data-snap-id')); await renderAIView(); break;
       case 'clear-all-snapshots': if (!confirm('Delete all safety snapshots?')) return; await global.DB.clearSnapshots(); await renderAIView(); break;

@@ -45,6 +45,28 @@
     snapshots: 'id, createdAt'
   });
 
+  db.version(3).stores({
+    meta: 'key',
+    categories: 'id, name, sortOrder',
+    exercises: 'id, name, categoryId, isFavorite, linkGroupId, lastUsed',
+    routines: 'id, name, sortOrder',
+    workouts: 'date',
+    sessions: 'id, date, startedAt, endedAt',
+    sets: 'id, date, exerciseId, sortOrder, [date+exerciseId]',
+    bodyMetrics: 'id, name, group, sortOrder',
+    bodyLogs: 'id, metricId, date, [metricId+date]',
+    goals: 'id, exerciseId, metricType, achieved',
+    phases: 'id, sortOrder',
+    matchProtocols: 'id, name',
+    bands: 'id, name, sortOrder',
+    qualityTags: 'id, label, sortOrder',
+    equipment: 'id, name, category, status, sortOrder',
+    threads: 'id, name, group, status, sortOrder',
+    dayEntries: 'id, date, threadId, kind, pinned, audited, createdAt',
+    mediaBlobs: 'id, exerciseId',
+    snapshots: 'id, createdAt'
+  });
+
   // Helper: UUID & Date utilities
   const uid = (prefix = 'id') =>
     `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
@@ -151,6 +173,7 @@
     tracking: { weight: true, reps: true, band: false, distance: false, time: false, durationMin: false, hold: false, breaths: false, rir: false, rpe: false, custom: false },
     customUnit: 'cm',
     timerPreset: null,
+    equipmentIds: [],
     primaryMuscles: [],
     secondaryMuscles: [],
     dossier: { setup: '', execution: '', why: '', whyNot: '', mistake: '', target: '' },
@@ -968,6 +991,7 @@
     await migrateRoutinesToTwoLevel();
     await runV4Migrations();
     await runV43Migrations();
+    await runV5Migrations();
     return getUIConfig();
   }
 
@@ -1206,6 +1230,70 @@
     await db.meta.put({ key: 'migrated_v43', value: true });
   }
 
+
+  const SEED_EQUIPMENT_V5 = [
+    { id: 'eq_pullup_dip', name: 'Pull-Up & Dip Station', category: 'Station', weightSpec: 'Bodyweight', status: 'Active', notes: 'Wide, neutral, pronated & chin-up grips + dip conversion.', sortOrder: 1 },
+    { id: 'eq_backpack', name: 'Book-Loaded Backpack', category: 'Load', weightSpec: 'Adjustable 4–20 kg', status: 'Active', notes: 'Weighed accurately on home scale using spare books.', sortOrder: 2 },
+    { id: 'eq_skip_rope', name: 'Skipping Rope', category: 'Cardio', weightSpec: 'Standard', status: 'Active', notes: 'Light rhythm jump-rope conditioning.', sortOrder: 3 },
+    { id: 'eq_chair_bed', name: 'Sturdy Chair / Bed Edge', category: 'Prop', weightSpec: 'Elevated Support', status: 'Active', notes: 'Used for Bulgarian Split Squats & Single-Leg Hip Thrusts.', sortOrder: 4 },
+    { id: 'eq_ball_step', name: 'Tennis Ball & Raised Step', category: 'Prop', weightSpec: 'Rehab / Calf', status: 'Active', notes: 'Heel-squeeze deficit calf raises & post-match cuff release.', sortOrder: 5 }
+  ];
+
+  const DEFAULT_EX_EQUIPMENT_MAP = {
+    ex_m2: ['eq_backpack'],
+    ex_m6: ['eq_pullup_dip'],
+    ex_t1: ['eq_pullup_dip'],
+    ex_t2: ['eq_pullup_dip'],
+    ex_t6: ['eq_pullup_dip'],
+    ex_th1: ['eq_backpack'],
+    ex_th3: ['eq_chair_bed'],
+    ex_th5: ['eq_chair_bed'],
+    ex_th6: ['eq_ball_step'],
+    ex_skipping: ['eq_skip_rope']
+  };
+
+  async function runV5Migrations() {
+    const done = await db.meta.get('migrated_v5');
+    if (done) return;
+
+    const existingEq = await db.equipment.count();
+    if (existingEq === 0) {
+      await db.equipment.bulkPut(SEED_EQUIPMENT_V5);
+    }
+
+    const allEx = await db.exercises.toArray();
+    for (const ex of allEx) {
+      if (!Array.isArray(ex.equipmentIds)) {
+        ex.equipmentIds = DEFAULT_EX_EQUIPMENT_MAP[ex.id] ? [...DEFAULT_EX_EQUIPMENT_MAP[ex.id]] : [];
+        await db.exercises.put(ex);
+      }
+    }
+
+    await db.meta.put({ key: 'migrated_v5', value: true });
+  }
+
+  async function deleteEquipmentClean(eqId) {
+    await db.equipment.delete(eqId);
+    const allEx = await db.exercises.toArray();
+    for (const ex of allEx) {
+      if (Array.isArray(ex.equipmentIds) && ex.equipmentIds.includes(eqId)) {
+        ex.equipmentIds = ex.equipmentIds.filter((id) => id !== eqId);
+        await db.exercises.put(ex);
+      }
+    }
+    await touchModified();
+  }
+
+  async function deleteThreadClean(thId) {
+    await db.threads.delete(thId);
+    const linked = await db.dayEntries.where('threadId').equals(thId).toArray();
+    for (const entry of linked) {
+      entry.threadId = null;
+      await db.dayEntries.put(entry);
+    }
+    await touchModified();
+  }
+
   async function deleteExerciseClean(exId) {
     await db.exercises.delete(exId);
     // Clean from all routines (2-level)
@@ -1264,6 +1352,9 @@
     if (global.SyncEngine && typeof global.SyncEngine.schedulePush === 'function') {
       global.SyncEngine.schedulePush();
     }
+    if (global.SheetsMirror && typeof global.SheetsMirror.schedulePush === 'function') {
+      global.SheetsMirror.schedulePush();
+    }
     return now;
   }
 
@@ -1286,7 +1377,7 @@
   const EXPORTABLE_TABLES = [
     'meta', 'categories', 'exercises', 'routines', 'workouts', 'sessions', 'sets',
     'bodyMetrics', 'bodyLogs', 'goals', 'phases', 'matchProtocols',
-    'bands', 'qualityTags'
+    'bands', 'qualityTags', 'equipment', 'threads', 'dayEntries'
   ];
 
   async function exportAllJSON(includeMedia = false) {
@@ -1523,6 +1614,8 @@
     migrateRoutinesToTwoLevel,
     deleteExerciseClean,
     getCoachMemory,
-    saveCoachMemory
+    saveCoachMemory,
+    deleteEquipmentClean,
+    deleteThreadClean
   };
 })(window);

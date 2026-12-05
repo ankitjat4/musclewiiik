@@ -1,5 +1,5 @@
-// KineticOS SW v4.4.0
-const CACHE_NAME = 'kineticos-v4.4.0';
+// KineticOS SW v5.0.0
+const CACHE_NAME = 'kineticos-v5.0.0';
 const LOCAL_ASSETS = [
   './',
   './index.html',
@@ -7,6 +7,7 @@ const LOCAL_ASSETS = [
   './styles.css',
   './db.js',
   './sync.js',
+  './sheets-mirror.js',
   './timers.js',
   './anatomy.js',
   './analytics.js',
@@ -47,7 +48,7 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(req.url);
 
-  if (url.hostname === 'api.github.com' || url.hostname.includes('wger.de') || url.hostname.includes('raw.githubusercontent.com')) {
+  if (url.hostname === 'api.github.com' || url.hostname.includes('wger.de') || url.hostname.includes('raw.githubusercontent.com') || url.hostname.includes('script.google.com') || url.hostname.includes('script.googleusercontent.com')) {
     return;
   }
 
