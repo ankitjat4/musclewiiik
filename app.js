@@ -760,10 +760,11 @@
               </div>
               <div style="display:flex;align-items:center;gap:6px;">
                 ${!s.completed ? `<button class="icon-btn xs" style="color:var(--accent);" data-action="start-guided-set" data-ex-id="${exId}" data-set-id="${s.id}" title="${timedEx ? 'Start Timed Set (5s Prep + Work)' : 'Start Set (3s Prep + Go)'}"><i data-lucide="play"></i></button>` : ''}
-                <button class="icon-btn xs" data-action="edit-set" data-set-id="${s.id}" data-ex-id="${exId}" title="Tags, Type & Comment"><i data-lucide="more-horizontal"></i></button>
+                <button class="pill-btn sm" style="padding:3px 7px;font-size:11px;${(s.qualityTags?.length || s.comment) ? 'border-color:var(--accent);color:var(--accent);' : ''}" data-action="edit-set" data-set-id="${s.id}" data-ex-id="${exId}" title="Add Quality Tags or Note"><i data-lucide="tag" style="width:12px;height:12px;"></i>${(s.qualityTags?.length || s.comment) ? ' Edit' : ' Tag'}</button>
                 <button class="set-check ${s.completed ? 'checked' : ''}" data-action="toggle-set-complete" data-set-id="${s.id}" data-ex-id="${exId}"><i data-lucide="check" style="width:14px;height:14px;"></i></button>
               </div>
             </div>
+            ${(s.qualityTags?.length || s.comment) ? `<div class="set-meta-tags" style="margin-top:2px;">${(s.qualityTags || []).map((tg) => `<span class="badge badge-teal">${esc(tg)}</span>`).join('')}${s.comment ? `<span class="badge" title="${esc(s.comment)}">💬 ${esc(s.comment.slice(0, 32))}${s.comment.length > 32 ? '…' : ''}</span>` : ''}</div>` : ''}
             <div class="live-set-inputs">
               ${t.weight ? stepField('weight', s.weight, inc, cfg.weightUnit) : ''}
               ${t.band ? `<select class="select-sm" data-inline-field="bandId" data-set-id="${s.id}"><option value="">Band</option>${Object.values(bandMap).map((b) => `<option value="${b.id}" ${s.bandId === b.id ? 'selected' : ''}>${esc(b.name.split(' ')[0])} (${b.kgEstimate}kg)</option>`).join('')}</select>` : ''}
@@ -1007,11 +1008,17 @@
         const ex = exMap[exId];
         return `
           <div class="session-locked-ex">
-            <div style="display:flex;justify-content:space-between;align-items:center;">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
               <strong class="text-sm">${esc(ex ? ex.name : exId)}</strong>
               <span class="text-xs muted mono">${list.length} sets</span>
             </div>
-            <div class="text-xs mono muted" style="margin-top:3px;">${list.map((s) => formatSetBrief(s, bandMap, ex)).join(' · ')}</div>
+            <div style="display:flex;flex-wrap:wrap;gap:5px;">
+              ${list.map((s, idx) => {
+                const tagStr = (s.qualityTags || []).length ? ` · ${s.qualityTags.join(', ')}` : '';
+                const cmtStr = s.comment ? ' 💬' : '';
+                return `<button type="button" class="pill-btn sm mono" style="font-size:11px;padding:3px 8px;" data-action="edit-set" data-set-id="${s.id}" data-ex-id="${exId}" title="Tap to edit set, tags, or note">#${idx + 1} ${esc(formatSetBrief(s, bandMap, ex))}${esc(tagStr)}${cmtStr}</button>`;
+              }).join('')}
+            </div>
           </div>
         `;
       }).join('');
