@@ -1065,7 +1065,7 @@
     } else commentBar.classList.add('hidden');
 
     // 4. Render ONLY loose/un-archived sets (never duplicate sets already inside a locked session card!)
-    const looseSets = sets.filter((s) => !claimedSetIds.has(s.id));
+    const looseSets = sets.filter((s) => !claimedSetIds.has(s.id) && s.source !== 'anchor_pill');
     const groupedMap = new Map();
     if (!sessions.length) {
       for (const exId of (workout.exerciseOrder || [])) {
@@ -2642,7 +2642,7 @@
       case 'run-ex-timer': { e.stopPropagation(); const ex = await global.DB.db.exercises.get(el.getAttribute('data-ex-id')); if (ex?.timerPreset) { global.TimerEngine.startPreset({ ...ex.timerPreset, title: ex.name }); closeModal(); } break; }
 
       // Anchor & Match
-      case 'toggle-anchor-pill': { if (e.target.closest('button')) return; const w = await getOrCreateWorkoutMeta(AppState.currentDate), slot = el.getAttribute('data-slot'), exId = el.getAttribute('data-ex-id'); w[slot] = w[slot] || {}; w[slot][exId] = !w[slot][exId]; await global.DB.db.workouts.put(w); await global.DB.touchModified(); await renderDailyLog(); break; }
+      case 'toggle-anchor-pill': { if (e.target.closest('button')) return; const w = await getOrCreateWorkoutMeta(AppState.currentDate), slot = el.getAttribute('data-slot'), exId = el.getAttribute('data-ex-id'); w[slot] = w[slot] || {}; w[slot][exId] = !w[slot][exId]; await global.DB.db.workouts.put(w); await global.DB.syncAnchorPillSet(AppState.currentDate, slot, exId, w[slot][exId]); await global.DB.touchModified(); await renderDailyLog(); break; }
       case 'log-anchor-as-sets': { const progs = await global.DB.db.routines.toArray(); for (const p of progs) { const d = (p.days || []).find((x) => x.id === 'rt_anchor'); if (d) { await startRoutineDay(p.id, d.id); return; } } toast('Anchor routine not found'); break; }
       case 'open-match-mode': await openMatchModeModal(); break;
       case 'toggle-match-step': { const w = await getOrCreateWorkoutMeta(AppState.currentDate); w.matchChecks = w.matchChecks || {}; w.matchChecks[el.getAttribute('data-step-id')] = el.checked; await global.DB.db.workouts.put(w); await global.DB.touchModified(); await renderDailyLog(); break; }

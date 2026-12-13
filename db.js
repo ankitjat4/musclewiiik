@@ -992,6 +992,7 @@
     await runV4Migrations();
     await runV43Migrations();
     await runV5Migrations();
+    await runV52Migrations();
     return getUIConfig();
   }
 
@@ -1270,6 +1271,64 @@
     }
 
     await db.meta.put({ key: 'migrated_v5', value: true });
+  }
+
+
+  async function syncAnchorPillSet(date, slot, exId, isDone) {
+    const setId = `anc_${date}_${slot}_${exId}`;
+    if (!isDone) {
+      await db.sets.delete(setId);
+      return;
+    }
+    const defaults = {
+      ex_a1: { breaths: 5 },
+      ex_a2: { reps: 8, holdSec: 3, side: 'L' },
+      ex_a3: { reps: 8, holdSec: 5, side: 'R' }
+    }[exId] || {};
+    const slotLabel = slot === 'anchorMorning' ? 'Anchor: Morning Reset' : 'Anchor: Pre-Workout Reset';
+    await db.sets.put({
+      id: setId,
+      date,
+      sessionId: 'anchor_auto',
+      source: 'anchor_pill',
+      exerciseId: exId,
+      sortOrder: 0,
+      setType: 'N',
+      side: defaults.side || null,
+      weight: null,
+      reps: defaults.reps ?? null,
+      bandId: null,
+      distance: null,
+      timeSec: null,
+      durationMin: null,
+      holdSec: defaults.holdSec ?? null,
+      breaths: defaults.breaths ?? null,
+      rir: null,
+      rpe: null,
+      customVal: null,
+      qualityTags: ['Clean'],
+      comment: slotLabel,
+      completed: true
+    });
+    await db.exercises.update(exId, { lastUsed: date });
+  }
+
+  async function runV52Migrations() {
+    const done = await db.meta.get('migrated_v52');
+    if (done) return;
+
+    // Backfill all previously ticked Daily 8-Min Anchor pills into db.sets so Atlas, Progress & Live Mirror see them
+    const allWorkouts = await db.workouts.toArray();
+    for (const w of allWorkouts) {
+      for (const slot of ['anchorMorning', 'anchorPre']) {
+        const map = w[slot] || {};
+        for (const [exId, val] of Object.entries(map)) {
+          if (val) await syncAnchorPillSet(w.date, slot, exId, true);
+        }
+      }
+    }
+    await db.meta.put({ key: 'migrated_v52', value: true });
+    await touchModified();
   }
 
   async function deleteEquipmentClean(eqId) {
@@ -1616,6 +1675,7 @@
     getCoachMemory,
     saveCoachMemory,
     deleteEquipmentClean,
-    deleteThreadClean
+    deleteThreadClean,
+    syncAnchorPillSet
   };
 })(window);
