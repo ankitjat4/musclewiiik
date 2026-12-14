@@ -252,7 +252,8 @@
     }
 
     const escCsv = (v) => {
-      const s = String(v ?? '');
+      let s = String(v ?? '');
+      if (typeof v === 'string' && /^[=+\-@]/.test(s.trimStart())) s = "'" + s;
       return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
     };
     const csvLines = [
@@ -508,10 +509,23 @@
 
   async function applyPatch(patch) {
     const db = global.DB.db;
+    const diff = await previewPatch(patch);
+    const invalidOps = diff.filter((d) => !d.valid);
+    if (invalidOps.length) {
+      throw new Error(`Patch aborted: unknown action(s): ${invalidOps.map((d) => d.action).join(', ')}`);
+    }
+    for (const op of patch.ops) {
+      if (op.action === 'log_body_entry' && (op.data?.value === undefined || op.data?.value === '' || isNaN(Number(op.data.value)))) {
+        throw new Error(`Patch aborted: invalid numeric value for log_body_entry (${op.data?.metricId || 'unknown'}).`);
+      }
+    }
+
     const snap = await global.DB.saveSnapshot(`Pre-AI Patch: ${patch.summary || 'Update'}`);
+    if (global.DB.setBatchMode) global.DB.setBatchMode(true);
 
     let appliedCount = 0;
-    for (const op of patch.ops) {
+    try {
+      for (const op of patch.ops) {
       switch (op.action) {
         case 'prescribe_day': {
           const date = op.date || global.DB.todayISO();
@@ -617,11 +631,17 @@
         case 'upsert_exercise':
           if (op.data?.id) {
             const existing = await db.exercises.get(op.data.id);
-            await db.exercises.put({
+            const merged = {
               isFavorite: false, weightIncrement: 2.5, defaultRestSec: 60,
               unilateralMode: 'bilateral', customUnit: 'cm', primaryMuscles: [], secondaryMuscles: [],
-              dossier: {}, media: null, ...(existing || {}), ...op.data
-            });
+              tracking: { weight: true, reps: true }, dossier: {}, media: null,
+              ...(existing || {}),
+              ...op.data,
+              tracking: { ...(existing?.tracking || {}), ...(op.data.tracking || {}) },
+              dossier: { ...(existing?.dossier || {}), ...(op.data.dossier || {}) },
+              media: op.data.media !== undefined ? op.data.media : (existing?.media ?? null)
+            };
+            await db.exercises.put(merged);
             appliedCount++;
           }
           break;
@@ -766,6 +786,17 @@
         case 'clear_snapshots': await db.snapshots.clear(); appliedCount++; break;
         case 'update_ui_config': if (op.data) { await global.DB.saveUIConfig(op.data); appliedCount++; } break;
       }
+      }
+    } catch (err) {
+      // Atomic rollback to pre-patch safety snapshot so DB is never left half-mutated
+      try {
+        await global.DB.importAllJSON(snap.data, false);
+      } catch (rbErr) {
+        console.error('[AIBridge] Rollback failed:', rbErr);
+      }
+      throw new Error(`Patch failed & rolled back cleanly: ${err.message}`);
+    } finally {
+      if (global.DB.setBatchMode) global.DB.setBatchMode(false);
     }
 
     await global.DB.touchModified();
