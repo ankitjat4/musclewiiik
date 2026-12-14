@@ -1,5 +1,5 @@
-// KineticOS SW v5.2.0
-const CACHE_NAME = 'kineticos-v5.2.0';
+// KineticOS SW v5.4.0
+const CACHE_NAME = 'kineticos-v5.4.0';
 const LOCAL_ASSETS = [
   './',
   './index.html',

@@ -2215,10 +2215,13 @@
   // ==========================================================================
   async function renderAIView() {
     const vp = document.getElementById('ai-viewport');
-    const [snaps, coachMem] = await Promise.all([
+    const [snaps, coachMem, lifestyleRoutines] = await Promise.all([
       global.DB.db.snapshots.orderBy('createdAt').reverse().toArray(),
-      global.DB.getCoachMemory()
+      global.DB.getCoachMemory(),
+      global.DB.getLifestyleRoutines ? global.DB.getLifestyleRoutines() : Promise.resolve([])
     ]);
+    const activeLr = (lifestyleRoutines || []).find((r) => r.status === 'active') || null;
+    const archivedLrCount = (lifestyleRoutines || []).filter((r) => r.status !== 'active').length;
     if (!AppState.extractTo) AppState.extractTo = global.DB.todayISO();
     if (!AppState.extractFrom) AppState.extractFrom = shiftDate(AppState.extractTo, -30);
 
@@ -2238,6 +2241,26 @@
           <div class="text-xs" style="margin-top:4px;"><strong style="color:var(--amber);">Next Directive:</strong> ${esc(coachMem.nextSessionDirective)}</div>
           ${coachMem.updatedAt ? `<div class="text-xs muted mono" style="margin-top:4px;">Memory Updated: ${new Date(coachMem.updatedAt).toLocaleString()}</div>` : ''}
         </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header" style="margin-bottom:6px;flex-wrap:wrap;">
+          <h3 class="card-title"><i data-lucide="clock"></i> Active Lifestyle Routine</h3>
+          <div style="display:flex;gap:6px;">
+            ${archivedLrCount ? `<button class="btn btn-sm btn-ghost" data-action="open-lifestyle-archive">Archive (${archivedLrCount})</button>` : ''}
+            <button class="btn btn-sm btn-secondary" data-action="open-routine-dump">Update (Dump)</button>
+          </div>
+        </div>
+        ${activeLr ? `
+          <div style="margin-bottom:6px;">
+            <strong class="text-sm">${esc(activeLr.name)}</strong>
+            <span class="badge badge-teal" style="margin-left:6px;">Since ${esc(activeLr.startDate)}</span>
+            ${activeLr.trainingWindow ? `<div class="text-xs muted" style="margin-top:2px;">Training Window: ${esc(activeLr.trainingWindow)}</div>` : ''}
+          </div>
+          <div style="display:flex;flex-direction:column;gap:4px;">
+            ${(activeLr.blocks || []).map((b) => `<div class="text-xs" style="display:flex;gap:8px;padding:4px 6px;background:var(--bg-input);border-radius:6px;"><span class="mono" style="color:var(--accent);min-width:74px;">${esc(b.time)}</span><span>${esc(b.activity)}</span></div>`).join('')}
+          </div>
+        ` : '<p class="text-xs muted" style="margin:0;">No lifestyle routine saved yet. Tap "Update (Dump)" to share your daily schedule and Coach will structure it.</p>'}
       </div>
 
       <div class="card">
@@ -2939,6 +2962,35 @@
         await global.DB.saveCoachAsks(asks.filter((a) => a.id !== askId));
         await renderDailyLog();
         toast('Answer logged for Coach');
+        break;
+      }
+      case 'open-lifestyle-archive': {
+        const list = (await global.DB.getLifestyleRoutines()).filter((r) => r.status !== 'active');
+        openModal('Archived Lifestyle Routines', list.length ? list.map((r) => `
+          <div class="card" style="padding:10px 12px;margin-bottom:10px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:6px;">
+              <strong>${esc(r.name)}</strong>
+              <span class="badge mono">${esc(r.startDate)} → ${esc(r.endDate || '?')}</span>
+            </div>
+            ${r.trainingWindow ? `<div class="text-xs muted" style="margin-bottom:6px;">Training: ${esc(r.trainingWindow)}</div>` : ''}
+            ${(r.blocks || []).map((b) => `<div class="text-xs" style="display:flex;gap:8px;padding:3px 0;border-bottom:1px solid var(--border-subtle);"><span class="mono" style="color:var(--accent);min-width:70px;">${esc(b.time)}</span><span>${esc(b.activity)}</span></div>`).join('')}
+            ${r.notes ? `<div class="text-xs muted" style="margin-top:6px;">${esc(r.notes)}</div>` : ''}
+          </div>
+        `).join('') : '<p class="text-sm muted">No archived routines yet.</p>');
+        break;
+      }
+      case 'open-routine-dump': {
+        openModal('Update Lifestyle Routine (Raw Dump)', `
+          <form id="de-ed-form" data-de-id="">
+            <input type="hidden" name="date" value="${global.DB.todayISO()}" />
+            <input type="hidden" name="kind" value="raw_dump" />
+            <input type="hidden" name="threadId" value="" />
+            <div class="form-group">
+              <label class="form-label">Describe your new daily routine (Coach will organize & archive the old one)</label>
+              <textarea name="text" class="textarea" style="min-height:110px;" required>[ROUTINE UPDATE] </textarea>
+            </div>
+          </form>
+        `, `<button class="btn btn-ghost" data-action="close-modal">Cancel</button><button class="btn btn-primary" data-action="save-day-entry-form">Save for Coach</button>`);
         break;
       }
       case 'dismiss-coach-ask': {

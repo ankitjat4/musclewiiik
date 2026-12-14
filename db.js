@@ -1390,6 +1390,9 @@
     summary: 'Initial baseline: 12-Month Neuromuscular Realignment & Volleyball Transition.',
     currentFocus: 'Right foot arch stability, scapular upward rotation, and controlled eccentric loading.',
     nextSessionDirective: 'Follow active routine day; keep 2 RIR cap on heavy lifts and log quality tags.',
+    athleteContext: '',
+    lifeVaultDoc: 'Personal Cognitive Memory',
+    lifeVaultUrl: '',
     notes: []
   };
 
@@ -1517,6 +1520,53 @@
     }
     await db.meta.put({ key: 'migrated_v53', value: true });
     await touchModified();
+  }
+
+
+  async function getLifestyleRoutines() {
+    const rec = await db.meta.get('lifestyleRoutines');
+    return Array.isArray(rec?.value) ? rec.value : [];
+  }
+
+  async function saveLifestyleRoutines(list) {
+    const arr = Array.isArray(list) ? list : [];
+    await db.meta.put({ key: 'lifestyleRoutines', value: arr });
+    await touchModified();
+    return arr;
+  }
+
+  async function upsertLifestyleRoutine(routine) {
+    if (!routine || !routine.name) return [];
+    const cur = await getLifestyleRoutines();
+    const today = todayISO();
+    const id = routine.id || uid('lr');
+    const isActive = (routine.status || 'active') === 'active';
+    const nextList = cur.map((r) => {
+      if (isActive && r.id !== id && r.status === 'active') {
+        return { ...r, status: 'archived', endDate: r.endDate || today };
+      }
+      return r;
+    });
+    const idx = nextList.findIndex((r) => r.id === id);
+    const record = {
+      id,
+      name: routine.name,
+      status: isActive ? 'active' : 'archived',
+      startDate: routine.startDate || today,
+      endDate: isActive ? '' : (routine.endDate || today),
+      trainingWindow: routine.trainingWindow || '',
+      blocks: Array.isArray(routine.blocks) ? routine.blocks : [],
+      notes: routine.notes || '',
+      updatedAt: new Date().toISOString()
+    };
+    if (idx >= 0) nextList[idx] = { ...nextList[idx], ...record };
+    else nextList.unshift(record);
+    return saveLifestyleRoutines(nextList);
+  }
+
+  async function deleteLifestyleRoutine(id) {
+    const cur = await getLifestyleRoutines();
+    return saveLifestyleRoutines(cur.filter((r) => r.id !== id));
   }
 
   async function touchModified() {
@@ -1796,6 +1846,10 @@
     getCoachAsks,
     saveCoachAsks,
     getCoachCheckpoints,
-    saveCoachCheckpoints
+    saveCoachCheckpoints,
+    getLifestyleRoutines,
+    saveLifestyleRoutines,
+    upsertLifestyleRoutine,
+    deleteLifestyleRoutine
   };
 })(window);

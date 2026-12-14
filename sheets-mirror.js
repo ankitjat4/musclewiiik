@@ -62,7 +62,7 @@
   async function buildAllMirrorTabs() {
     const db = global.DB.db;
     const [
-      uiCfg, coachMem, coachPrompts, coachAsks, coachCheckpoints,
+      uiCfg, coachMem, coachPrompts, coachAsks, coachCheckpoints, lifestyleRoutines,
       categories, exercises, routines, workouts, sessions, sets,
       bodyMetrics, bodyLogs, goals, phases, matchProtocols, bands, qualityTags,
       equipment, threads, dayEntries
@@ -72,6 +72,7 @@
       global.DB.getCoachPrompts ? global.DB.getCoachPrompts() : Promise.resolve([]),
       global.DB.getCoachAsks ? global.DB.getCoachAsks() : Promise.resolve([]),
       global.DB.getCoachCheckpoints ? global.DB.getCoachCheckpoints() : Promise.resolve({}),
+      global.DB.getLifestyleRoutines ? global.DB.getLifestyleRoutines() : Promise.resolve([]),
       db.categories.orderBy('sortOrder').toArray(),
       db.exercises.orderBy('name').toArray(),
       db.routines.orderBy('sortOrder').toArray(),
@@ -200,7 +201,7 @@
     const tabDashboard = [
       ['Field', 'Value', 'Updated_At'],
       ['Last_Sync', nowIso, nowIso],
-      ['App_Version', 'v5.3.0', nowIso],
+      ['App_Version', 'v5.4.0', nowIso],
       ['Today_Date', today, nowIso],
       ['Logs_Sets_Window', `Rolling 90 days (since ${iso90Ago})`, nowIso],
       ['Alert_Plan_Runway', runwayStr, nowIso],
@@ -223,7 +224,10 @@
       ['Coach_Summary', coachMem.summary || '', coachMem.updatedAt || ''],
       ['Coach_Current_Focus', coachMem.currentFocus || '', coachMem.updatedAt || ''],
       ['Coach_Next_Directive', coachMem.nextSessionDirective || '', coachMem.updatedAt || ''],
-      ['Coach_Notes', (coachMem.notes || []).join(' | '), coachMem.updatedAt || '']
+      ['Coach_Notes', (coachMem.notes || []).join(' | '), coachMem.updatedAt || ''],
+      ['Athlete_Context', coachMem.athleteContext || '', coachMem.updatedAt || ''],
+      ['Life_Vault_Doc', coachMem.lifeVaultUrl ? `${coachMem.lifeVaultDoc || 'Personal Cognitive Memory'} (${coachMem.lifeVaultUrl})` : (coachMem.lifeVaultDoc || 'Personal Cognitive Memory'), coachMem.updatedAt || ''],
+      ['Active_Lifestyle_Routine', (() => { const act = (lifestyleRoutines || []).find((r) => r.status === 'active'); return act ? `${act.name} (since ${act.startDate}) · Training: ${act.trainingWindow || '—'}` : 'None set'; })(), nowIso]
     ];
 
     // 2. Logs_Sets (Rolling 90-day window so sheet stays fast for lifelong use; full history stays in IndexedDB + Gist)
@@ -480,6 +484,23 @@
       ])
     ];
 
+    // 11. Lifestyle_Routines (Active first, Archived below for historical reference)
+    const sortedLifestyle = [...(lifestyleRoutines || [])].sort((a, b) => {
+      if (a.status === 'active' && b.status !== 'active') return -1;
+      if (b.status === 'active' && a.status !== 'active') return 1;
+      return (b.startDate || '').localeCompare(a.startDate || '');
+    });
+    const tabLifestyle = [
+      ['Routine_ID', 'Name', 'Status', 'Start_Date', 'End_Date', 'Training_Window', 'Schedule_Blocks', 'Notes'],
+      ...sortedLifestyle.map((r) => [
+        r.id, r.name || '', (r.status || 'active').toUpperCase(),
+        r.startDate || '', r.endDate || (r.status === 'active' ? 'Present' : ''),
+        r.trainingWindow || '',
+        (r.blocks || []).map((b) => `${b.time}: ${b.activity}`).join(' | '),
+        r.notes || ''
+      ])
+    ];
+
     return {
       'Dashboard_&_State': tabDashboard,
       'Logs_Sets': tabSets,
@@ -490,7 +511,8 @@
       'Exercises_&_Cats': tabExCats,
       'Body_&_Goals': tabBodyGoals,
       'Progress_&_Charts': tabProgress,
-      'Gear_Phases_Match': tabGear
+      'Gear_Phases_Match': tabGear,
+      'Lifestyle_Routines': tabLifestyle
     };
   }
 

@@ -78,6 +78,8 @@
     { "action": "upsert_coach_asks", "replaceAll": false, "data": [{ "id": "ask_1", "question": "Quick weigh-in?", "kind": "body", "metricId": "bm_bw", "unit": "kg" }] },
     { "action": "delete_coach_ask", "id": "ask_1" },
     { "action": "upsert_coach_checkpoints", "data": { "nextWeeklyReview": "YYYY-MM-DD", "nextBenchmarkTest": "YYYY-MM-DD", "benchmarkFocus": "...", "nextMonthlyReview": "YYYY-MM-DD", "monthlyFocus": "...", "activeTimers": [] } },
+    { "action": "upsert_lifestyle_routine", "data": { "id": "lr_2026_12", "name": "SSC Study + 6 PM Training", "status": "active", "startDate": "2026-12-01", "endDate": "", "trainingWindow": "6:00 PM weekdays + Sat/Sun VB", "blocks": [{ "time": "07:00", "activity": "Wake up & freshen up" }], "notes": "..." } },
+    { "action": "delete_lifestyle_routine", "id": "lr_old" },
     { "action": "upsert_match_protocol", "data": { "id": "mp_volleyball", "name": "...", "ruleNote": "...", "preMatchSteps": [], "courtCues": [], "postDecompressionSec": 60, "postDecompressionNote": "..." } },
     { "action": "update_ui_config", "data": { "anchorMode": "card", "accentColor": "#14B8A6" } }
   ]
@@ -144,7 +146,7 @@
   // ==========================================================================
   async function extractData({ fromDate, toDate, includeSessions = true, includeSets = true, includeBody = true, includeGoals = true }) {
     const db = global.DB.db;
-    const [allSets, allSessions, allWorkouts, exercises, categories, routines, bands, bodyMetrics, allBodyLogs, goals, phases, coachMemory, equipment, threads, allDayEntries] = await Promise.all([
+    const [allSets, allSessions, allWorkouts, exercises, categories, routines, bands, bodyMetrics, allBodyLogs, goals, phases, coachMemory, lifestyleRoutines, equipment, threads, allDayEntries] = await Promise.all([
       db.sets.toArray(),
       db.sessions.toArray(),
       db.workouts.toArray(),
@@ -157,6 +159,7 @@
       db.goals.toArray(),
       db.phases.toArray(),
       global.DB.getCoachMemory(),
+      global.DB.getLifestyleRoutines ? global.DB.getLifestyleRoutines() : Promise.resolve([]),
       db.equipment.orderBy('sortOrder').toArray(),
       db.threads.orderBy('sortOrder').toArray(),
       db.dayEntries.toArray()
@@ -304,6 +307,7 @@
       today,
       range: { from: fromDate || 'all', to: toDate || 'all' },
       coachMemory,
+      lifestyleRoutines,
       activePhase: activePhase ? { id: activePhase.id, name: activePhase.name, loadingNote: activePhase.loadingNote } : null,
       upcomingPlans,
       routineSnapshot,
@@ -436,6 +440,8 @@
       upsert_coach_asks: (op) => `Push Coach Asks (${(op.data || []).length})`,
       delete_coach_ask: (op) => `Dismiss Coach Ask: ${op.id}`,
       upsert_coach_checkpoints: () => `Update Coach Checkpoints Schedule`,
+      upsert_lifestyle_routine: (op) => `Lifestyle Routine (${op.data?.status || 'active'}): ${op.data?.name || op.data?.id}`,
+      delete_lifestyle_routine: (op) => `Delete Lifestyle Routine: ${op.id}`,
       upsert_match_protocol: (op) => `Match Protocol: ${op.data?.name || op.data?.id}`,
       delete_snapshot: (op) => `Delete Snapshot: ${op.id}`,
       clear_snapshots: () => `Clear All Safety Snapshots`,
@@ -748,6 +754,12 @@
           break;
         case 'upsert_coach_checkpoints':
           if (op.data) { await global.DB.saveCoachCheckpoints(op.data); appliedCount++; }
+          break;
+        case 'upsert_lifestyle_routine':
+          if (op.data?.name) { await global.DB.upsertLifestyleRoutine(op.data); appliedCount++; }
+          break;
+        case 'delete_lifestyle_routine':
+          if (op.id) { await global.DB.deleteLifestyleRoutine(op.id); appliedCount++; }
           break;
         case 'upsert_match_protocol': if (op.data?.id) { await db.matchProtocols.put(op.data); appliedCount++; } break;
         case 'delete_snapshot': if (op.id) { await db.snapshots.delete(op.id); appliedCount++; } break;
