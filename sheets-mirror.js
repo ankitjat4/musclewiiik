@@ -62,12 +62,16 @@
   async function buildAllMirrorTabs() {
     const db = global.DB.db;
     const [
-      uiCfg, coachMem, categories, exercises, routines, workouts, sessions, sets,
+      uiCfg, coachMem, coachPrompts, coachAsks, coachCheckpoints,
+      categories, exercises, routines, workouts, sessions, sets,
       bodyMetrics, bodyLogs, goals, phases, matchProtocols, bands, qualityTags,
       equipment, threads, dayEntries
     ] = await Promise.all([
       global.DB.getUIConfig(),
       global.DB.getCoachMemory(),
+      global.DB.getCoachPrompts ? global.DB.getCoachPrompts() : Promise.resolve([]),
+      global.DB.getCoachAsks ? global.DB.getCoachAsks() : Promise.resolve([]),
+      global.DB.getCoachCheckpoints ? global.DB.getCoachCheckpoints() : Promise.resolve({}),
       db.categories.orderBy('sortOrder').toArray(),
       db.exercises.orderBy('name').toArray(),
       db.routines.orderBy('sortOrder').toArray(),
@@ -108,32 +112,126 @@
       }
     } catch {}
 
+    // Compute deterministic Coach_Alerts sensors (raw facts for AI reasoning, never rigid rules)
+    const isoAgo = (days) => new Date(Date.now() - days * 86400000).toISOString().slice(0, 10);
+    const iso3 = isoAgo(3), iso7Ago = isoAgo(7), iso14Ago = isoAgo(14), iso21Ago = isoAgo(21), iso30Ago = isoAgo(30), iso90Ago = isoAgo(90);
+
+    const completedSets = sets
+      .filter((s) => s.completed !== false)
+      .sort((a, b) => b.date.localeCompare(a.date) || (a.sortOrder - b.sortOrder));
+
+    // Sensor 1: Plan Runway
+    const futurePlanDates = workouts
+      .filter((w) => w.date >= today && w.prescription && !w.prescription.completed)
+      .map((w) => w.date)
+      .sort();
+    const runwayStr = futurePlanDates.length === 0
+      ? 'EMPTY (0 planned days left — prescribe next 7d)'
+      : (futurePlanDates.length <= 1
+        ? `LOW (1 day left: ${futurePlanDates[0]} — time to plan next 7d)`
+        : `OK (${futurePlanDates.length} days scheduled through ${futurePlanDates[futurePlanDates.length - 1]})`);
+
+    // Sensor 2: Progression Ready (2+ recent working sessions with Clean tag or >=2 RIR)
+    const progReady = [];
+    for (const ex of exercises) {
+      if (ex.categoryId === 'cat_anchor' || ex.categoryId === 'cat_sport') continue;
+      const exWork = completedSets.filter((s) => s.exerciseId === ex.id && s.setType !== 'W' && s.date >= iso21Ago && (s.weight != null || s.reps != null));
+      const dates = [...new Set(exWork.map((s) => s.date))].sort().reverse();
+      if (dates.length < 2) continue;
+      const last2 = dates.slice(0, 2).map((d) => exWork.filter((s) => s.date === d));
+      const bothClean = last2.every((dayList) =>
+        dayList.length > 0 && dayList.every((s) => {
+          const hasClean = (s.qualityTags || []).includes('Clean');
+          const goodRir = s.rir != null && Number(s.rir) >= 2;
+          return hasClean || goodRir;
+        })
+      );
+      if (bothClean) {
+        const topW = Math.max(0, ...last2[0].map((s) => Number(s.weight) || 0));
+        progReady.push(topW > 0 ? `${ex.name} (+${topW}kg)` : ex.name);
+      }
+    }
+    const progReadyStr = progReady.length ? progReady.slice(0, 5).join('; ') : 'None flagged yet';
+
+    // Sensor 3: Recovery & Load Flags (72h thread scores >= 5 or recent trend + 7d volume delta)
+    const recFlags = [];
+    for (const th of threads) {
+      if (th.status === 'resolved') continue;
+      const tLogs = dayEntries.filter((e) => e.threadId === th.id && e.value != null).sort((a, b) => b.date.localeCompare(a.date));
+      if (!tLogs.length) continue;
+      const latest = tLogs[0], prev = tLogs[1];
+      if (latest.date >= iso3 || Number(latest.value) >= 5) {
+        const trend = prev ? ` (${prev.value}->${latest.value})` : '';
+        recFlags.push(`${th.name}: ${latest.value}${th.unit ? '/' + th.unit : ''}${trend} [${latest.date}]`);
+      }
+    }
+    const setsLast7 = completedSets.filter((s) => s.setType !== 'W' && s.date >= iso7Ago && exMap[s.exerciseId]?.categoryId !== 'cat_anchor').length;
+    const setsPrev7 = completedSets.filter((s) => s.setType !== 'W' && s.date >= iso14Ago && s.date < iso7Ago && exMap[s.exerciseId]?.categoryId !== 'cat_anchor').length;
+    if (setsPrev7 >= 15 && setsLast7 > Math.round(setsPrev7 * 1.25)) {
+      recFlags.push(`7d working sets jumped ${setsPrev7} -> ${setsLast7}`);
+    }
+    const recFlagsStr = recFlags.length ? recFlags.join(' | ') : 'All clear';
+
+    // Sensor 4: Unaudited Raw Dumps
+    const rawDumps = dayEntries.filter((e) => e.kind === 'raw_dump' && !e.audited).sort((a, b) => b.date.localeCompare(a.date));
+    const rawDumpStr = rawDumps.length ? `${rawDumps.length} pending (${rawDumps.map((r) => r.date).slice(0, 4).join(', ')})` : '0 pending';
+
+    // Sensor 5: Due Checkpoints & Stale Data (deliberately excludes bm_spike)
+    const dueBits = [];
+    const cp = coachCheckpoints || {};
+    const daysUntil = (iso) => iso ? Math.round((new Date(iso + 'T00:00:00') - new Date(today + 'T00:00:00')) / 86400000) : null;
+    for (const [lbl, dt] of [['Weekly Review', cp.nextWeeklyReview], ['Benchmark Check', cp.nextBenchmarkTest], ['Monthly Upgrade', cp.nextMonthlyReview]]) {
+      const du = daysUntil(dt);
+      if (du !== null && du <= 2) dueBits.push(`${lbl} ${du < 0 ? 'OVERDUE' : (du === 0 ? 'TODAY' : `in ${du}d`)} (${dt})`);
+    }
+    const bwLogs = bodyLogs.filter((l) => l.metricId === 'bm_bw');
+    const lastBwDate = bwLogs.length ? bwLogs[bwLogs.length - 1].date : null;
+    if (!lastBwDate || lastBwDate < iso14Ago) dueBits.push(`Bodyweight stale (${lastBwDate || 'never'})`);
+    const measLogs = bodyLogs.filter((l) => l.metricId !== 'bm_bw' && l.metricId !== 'bm_spike');
+    const lastMeasDate = measLogs.length ? measLogs[measLogs.length - 1].date : null;
+    if (!lastMeasDate || lastMeasDate < iso30Ago) dueBits.push(`Measurements stale (${lastMeasDate || 'never'})`);
+    const dueStr = dueBits.length ? dueBits.join(' | ') : 'None due';
+
+    const activeTimersStr = (cp.activeTimers || []).map((t) => `${t.label} (started ${t.startedDate}, ${t.targetWeeks}w)`).join(' | ') || 'None';
+    const activeAsksStr = (coachAsks || []).map((a) => `${a.id}: ${a.question}`).join(' | ') || 'None';
+    const activePromptsStr = (coachPrompts || []).filter((p) => p.enabled !== false).map((p) => p.label).join(', ') || 'None';
+
     // 1. Dashboard_&_State
     const tabDashboard = [
       ['Field', 'Value', 'Updated_At'],
       ['Last_Sync', nowIso, nowIso],
-      ['App_Version', 'v5.2.0', nowIso],
+      ['App_Version', 'v5.3.0', nowIso],
       ['Today_Date', today, nowIso],
+      ['Logs_Sets_Window', `Rolling 90 days (since ${iso90Ago})`, nowIso],
+      ['Alert_Plan_Runway', runwayStr, nowIso],
+      ['Alert_Progression_Ready', progReadyStr, nowIso],
+      ['Alert_Recovery_Flags', recFlagsStr, nowIso],
+      ['Alert_Raw_Dumps', rawDumpStr, nowIso],
+      ['Alert_Due_Checkpoints', dueStr, nowIso],
+      ['Next_Weekly_Review', cp.nextWeeklyReview || '', cp.updatedAt || ''],
+      ['Next_Benchmark_Test', cp.nextBenchmarkTest ? `${cp.nextBenchmarkTest} — ${cp.benchmarkFocus || ''}` : '', cp.updatedAt || ''],
+      ['Next_Monthly_Review', cp.nextMonthlyReview ? `${cp.nextMonthlyReview} — ${cp.monthlyFocus || ''}` : '', cp.updatedAt || ''],
+      ['Active_Progression_Timers', activeTimersStr, cp.updatedAt || ''],
+      ['Active_Coach_Asks', activeAsksStr, nowIso],
+      ['Active_Pulse_Prompts', activePromptsStr, nowIso],
       ['Active_Live_Workout', activeLiveStr, nowIso],
       ['Active_Phase', activePhase ? `${activePhase.name} (${activePhase.months})` : 'None', nowIso],
       ['Phase_Loading_Note', activePhase ? (activePhase.loadingNote || '') : '', nowIso],
       ['Phase_Milestones_Done', `${msDone}/${msTotal}`, nowIso],
-      ['Anchor_Drills_7d', sets.filter((s) => s.completed !== false && exMap[s.exerciseId]?.categoryId === 'cat_anchor' && s.date >= new Date(Date.now() - 7 * 86400000).toISOString().slice(0, 10)).length, nowIso],
-      ['Anchor_Drills_30d', sets.filter((s) => s.completed !== false && exMap[s.exerciseId]?.categoryId === 'cat_anchor' && s.date >= new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10)).length, nowIso],
+      ['Anchor_Drills_7d', completedSets.filter((s) => exMap[s.exerciseId]?.categoryId === 'cat_anchor' && s.date >= iso7Ago).length, nowIso],
+      ['Anchor_Drills_30d', completedSets.filter((s) => exMap[s.exerciseId]?.categoryId === 'cat_anchor' && s.date >= iso30Ago).length, nowIso],
       ['Coach_Summary', coachMem.summary || '', coachMem.updatedAt || ''],
       ['Coach_Current_Focus', coachMem.currentFocus || '', coachMem.updatedAt || ''],
       ['Coach_Next_Directive', coachMem.nextSessionDirective || '', coachMem.updatedAt || ''],
       ['Coach_Notes', (coachMem.notes || []).join(' | '), coachMem.updatedAt || '']
     ];
 
-    // 2. Logs_Sets (All completed sets, newest first)
-    const completedSets = sets
-      .filter((s) => s.completed !== false)
-      .sort((a, b) => b.date.localeCompare(a.date) || (a.sortOrder - b.sortOrder));
+    // 2. Logs_Sets (Rolling 90-day window so sheet stays fast for lifelong use; full history stays in IndexedDB + Gist)
+    const mirroredSets = completedSets.filter((s) => s.date >= iso90Ago);
 
     const tabSets = [
       ['Set_ID', 'Date', 'Session_ID', 'Exercise_ID', 'Exercise_Name', 'Category', 'Side', 'Set_Type', 'Weight_kg', 'Band', 'Reps', 'Duration_min', 'Hold_sec', 'Breaths', 'Distance_m', 'Time_sec', 'Custom_Val', 'RIR', 'RPE', 'Quality_Tags', 'Comment', 'Completed'],
-      ...completedSets.map((s) => {
+      ...mirroredSets.map((s) => {
         const ex = exMap[s.exerciseId];
         const cat = ex ? catMap[ex.categoryId] : null;
         const band = s.bandId ? bandMap[s.bandId] : null;

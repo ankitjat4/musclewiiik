@@ -74,6 +74,10 @@
     { "action": "delete_thread", "id": "th_old" },
     { "action": "upsert_day_entry", "data": { "id": "de_1", "date": "YYYY-MM-DD", "threadId": "th_rknee", "kind": "thread_log", "value": 4, "text": "...", "pinned": false, "audited": true } },
     { "action": "delete_day_entry", "id": "de_exact_id" },
+    { "action": "upsert_coach_prompts", "data": [{ "id": "cp_lower_leg", "label": "Lower Legs", "target": "thread", "threadId": "th_lower_leg", "enabled": true, "options": [{ "label": "Fresh", "value": 1 }, { "label": "Mild", "value": 3 }, { "label": "Sore", "value": 5 }] }] },
+    { "action": "upsert_coach_asks", "replaceAll": false, "data": [{ "id": "ask_1", "question": "Quick weigh-in?", "kind": "body", "metricId": "bm_bw", "unit": "kg" }] },
+    { "action": "delete_coach_ask", "id": "ask_1" },
+    { "action": "upsert_coach_checkpoints", "data": { "nextWeeklyReview": "YYYY-MM-DD", "nextBenchmarkTest": "YYYY-MM-DD", "benchmarkFocus": "...", "nextMonthlyReview": "YYYY-MM-DD", "monthlyFocus": "...", "activeTimers": [] } },
     { "action": "upsert_match_protocol", "data": { "id": "mp_volleyball", "name": "...", "ruleNote": "...", "preMatchSteps": [], "courtCues": [], "postDecompressionSec": 60, "postDecompressionNote": "..." } },
     { "action": "update_ui_config", "data": { "anchorMode": "card", "accentColor": "#14B8A6" } }
   ]
@@ -428,6 +432,10 @@
       delete_thread: (op) => `Delete Thread: ${op.id}`,
       upsert_day_entry: (op) => `Calendar Entry (${op.data?.date || 'Today'}): ${(op.data?.text || '').slice(0, 40)}`,
       delete_day_entry: (op) => `Delete Calendar Entry: ${op.id}`,
+      upsert_coach_prompts: (op) => `Update Finish-Modal Quick Pulse Prompts (${(op.data || []).length})`,
+      upsert_coach_asks: (op) => `Push Coach Asks (${(op.data || []).length})`,
+      delete_coach_ask: (op) => `Dismiss Coach Ask: ${op.id}`,
+      upsert_coach_checkpoints: () => `Update Coach Checkpoints Schedule`,
       upsert_match_protocol: (op) => `Match Protocol: ${op.data?.name || op.data?.id}`,
       delete_snapshot: (op) => `Delete Snapshot: ${op.id}`,
       clear_snapshots: () => `Clear All Safety Snapshots`,
@@ -716,6 +724,31 @@
           }
           break;
         case 'delete_day_entry': if (op.id) { await db.dayEntries.delete(op.id); appliedCount++; } break;
+        case 'upsert_coach_prompts':
+          if (Array.isArray(op.data)) { await global.DB.saveCoachPrompts(op.data); appliedCount++; }
+          break;
+        case 'upsert_coach_asks':
+          if (Array.isArray(op.data)) {
+            const curAsks = op.replaceAll ? [] : (await global.DB.getCoachAsks());
+            const map = new Map(curAsks.map((a) => [a.id, a]));
+            for (const a of op.data) {
+              const id = a.id || global.DB.uid('ask');
+              map.set(id, { createdAt: Date.now(), ...a, id });
+            }
+            await global.DB.saveCoachAsks([...map.values()]);
+            appliedCount++;
+          }
+          break;
+        case 'delete_coach_ask':
+          if (op.id) {
+            const curAsks = await global.DB.getCoachAsks();
+            await global.DB.saveCoachAsks(curAsks.filter((a) => a.id !== op.id));
+            appliedCount++;
+          }
+          break;
+        case 'upsert_coach_checkpoints':
+          if (op.data) { await global.DB.saveCoachCheckpoints(op.data); appliedCount++; }
+          break;
         case 'upsert_match_protocol': if (op.data?.id) { await db.matchProtocols.put(op.data); appliedCount++; } break;
         case 'delete_snapshot': if (op.id) { await db.snapshots.delete(op.id); appliedCount++; } break;
         case 'clear_snapshots': await db.snapshots.clear(); appliedCount++; break;

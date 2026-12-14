@@ -401,10 +401,12 @@
     const elapsedSec = Math.max(60, Math.round((endedAt - startedAt) / 1000));
     const durMin = Math.max(1, Math.round(elapsedSec / 60));
 
-    const [sets, bands] = await Promise.all([
+    const [sets, bands, coachPrompts] = await Promise.all([
       global.DB.db.sets.where('date').equals(date).toArray(),
-      global.DB.db.bands.toArray()
+      global.DB.db.bands.toArray(),
+      global.DB.getCoachPrompts ? global.DB.getCoachPrompts() : Promise.resolve([])
     ]);
+    const activePrompts = (coachPrompts || []).filter((p) => p.enabled !== false);
     const bandMap = Object.fromEntries(bands.map((b) => [b.id, b]));
     const sessSets = sets.filter((s) => !s.sessionId || s.sessionId === AppState.activeWorkout.sessionId);
     const completedSets = sessSets.filter((s) => s.completed);
@@ -440,10 +442,19 @@
           <div class="session-stat-pill"><strong class="mono">${Math.round(volume)} kg</strong><span class="text-xs muted">Volume</span></div>
         </div>
 
-        <div class="form-group">
-          <label class="form-label">Session RPE (1–10, Optional)</label>
-          <input type="number" min="1" max="10" step="0.5" name="rpe" class="input mono" value="${AppState.activeWorkout.originalRpe ?? ''}" placeholder="e.g. 8" />
-        </div>
+        ${activePrompts.length ? `
+          <div id="finish-pulse-wrap" style="margin-bottom:10px;">
+            ${activePrompts.map((p) => `
+              <div class="pulse-group" data-pulse-id="${esc(p.id)}" data-pulse-target="${esc(p.target || 'thread')}" data-pulse-thread="${esc(p.threadId || '')}" data-pulse-label="${esc(p.label)}">
+                <div class="text-xs muted" style="font-weight:600;">${esc(p.label)}</div>
+                <div class="pulse-pills-row">
+                  ${(p.options || []).map((opt) => `<button type="button" class="pulse-pill" data-action="select-pulse-pill" data-val="${opt.value}" data-opt-label="${esc(opt.label)}">${esc(opt.label)}</button>`).join('')}
+                </div>
+              </div>
+            `).join('')}
+          </div>
+        ` : ''}
+        <input type="hidden" name="rpe" id="finish-rpe-hidden" value="${AppState.activeWorkout.originalRpe ?? ''}" />
         <div class="form-group">
           <label class="form-label">Session Note</label>
           <textarea name="note" class="textarea" style="min-height:56px;" placeholder="How did joints, energy, and alignment feel?">${esc(AppState.activeWorkout.originalNote || '')}</textarea>
@@ -485,6 +496,33 @@
       }
     }
 
+    let sessionRpe = fd.get('rpe') !== '' && fd.get('rpe') !== null ? Number(fd.get('rpe')) : null;
+    const pulseGroups = [...document.querySelectorAll('#finish-pulse-wrap .pulse-group')];
+    for (const grp of pulseGroups) {
+      const sel = grp.querySelector('.pulse-pill.active');
+      if (!sel) continue;
+      const val = Number(sel.getAttribute('data-val'));
+      const optLabel = sel.getAttribute('data-opt-label') || '';
+      const target = grp.getAttribute('data-pulse-target');
+      const threadId = grp.getAttribute('data-pulse-thread');
+      if (target === 'rpe' && !isNaN(val)) {
+        sessionRpe = val;
+      } else if (target === 'thread' && threadId) {
+        const entryId = `pulse_${date}_${threadId}`;
+        await global.DB.db.dayEntries.put({
+          id: entryId,
+          date,
+          threadId,
+          kind: 'thread_log',
+          value: isNaN(val) ? null : val,
+          text: `${optLabel} (post-workout check-in after ${(fd.get('name') || 'session').trim()})`,
+          pinned: val >= 6,
+          audited: true,
+          createdAt: Date.now()
+        });
+      }
+    }
+
     await global.DB.db.sessions.put({
       id: sessId,
       kind: 'workout',
@@ -493,7 +531,7 @@
       startedAt,
       endedAt,
       durationSec,
-      rpe: fd.get('rpe') !== '' ? Number(fd.get('rpe')) : null,
+      rpe: sessionRpe,
       note: (fd.get('note') || '').trim()
     });
     const wMeta = await global.DB.db.workouts.get(date);
@@ -846,7 +884,7 @@
     document.getElementById('log-date-sub').textContent = date;
     if (AppState.view === 'log') document.getElementById('header-subtitle').textContent = formatDateHuman(date);
 
-    const [workout, sets, sessions, exercises, categories, bands, phases, protocols] = await Promise.all([
+    const [workout, sets, sessions, exercises, categories, bands, phases, protocols, coachAsks] = await Promise.all([
       getOrCreateWorkoutMeta(date),
       global.DB.db.sets.where('date').equals(date).sortBy('sortOrder'),
       global.DB.db.sessions.where('date').equals(date).toArray(),
@@ -854,7 +892,8 @@
       global.DB.db.categories.toArray(),
       global.DB.db.bands.toArray(),
       global.DB.db.phases.orderBy('sortOrder').toArray(),
-      global.DB.db.matchProtocols.toArray()
+      global.DB.db.matchProtocols.toArray(),
+      global.DB.getCoachAsks ? global.DB.getCoachAsks() : Promise.resolve([])
     ]);
 
     const exMap = Object.fromEntries(exercises.map((e) => [e.id, e]));
@@ -890,17 +929,39 @@
       `);
     }
 
-    // 1. Primary Action Bar: Start Live Workout + Quick Athletic Activity
+    // 1. Primary Action Bar: Start Live Workout + Quick Athletic Activity + 1-Tap Raw Dump
     if (!AppState.activeWorkout.running) {
       widgets.push(`
         <div class="card" style="padding:10px 12px;margin:0;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;background:rgba(20,184,166,0.08);border-color:rgba(20,184,166,0.28);">
           <div style="display:flex;gap:6px;flex-wrap:wrap;width:100%;">
-            <button class="btn btn-sm btn-primary" style="flex:1;" data-action="open-load-routine"><i data-lucide="play"></i> Start Routine</button>
+            <button class="btn btn-sm btn-primary" style="flex:1;" data-action="open-load-routine"><i data-lucide="play"></i> Routine</button>
             <button class="btn btn-sm btn-secondary" style="flex:1;" data-action="start-freestyle-workout"><i data-lucide="dumbbell"></i> Freestyle</button>
-            <button class="btn btn-sm btn-secondary" style="flex:1;border-color:rgba(249,115,22,0.4);color:#FB923C;" data-action="open-quick-activity"><i data-lucide="zap"></i> + Activity</button>
+            <button class="btn btn-sm btn-secondary" style="flex:1;border-color:rgba(249,115,22,0.4);color:#FB923C;" data-action="open-quick-activity"><i data-lucide="zap"></i> Activity</button>
+            <button class="btn btn-sm btn-secondary" style="flex:0 0 auto;border-color:rgba(168,85,247,0.45);color:#C084FC;" data-action="open-day-entry-modal" data-date="${date}" data-kind="raw_dump" title="Quick Raw Dump"><i data-lucide="notebook-pen"></i> Dump</button>
           </div>
         </div>
       `);
+    }
+
+    // 1b. One-Tap Coach Asks Strip (only visible when coach needs specific input; vanishes once answered)
+    if (Array.isArray(coachAsks) && coachAsks.length && !AppState.activeWorkout.running) {
+      for (const ask of coachAsks) {
+        const hasOpts = Array.isArray(ask.options) && ask.options.length > 0;
+        widgets.push(`
+          <div class="coach-ask-card" data-ask-id="${esc(ask.id)}">
+            <div style="display:flex;justify-content:space-between;align-items:start;gap:8px;">
+              <div style="min-width:0;flex:1;">
+                <span class="badge badge-purple">COACH ASKS</span>
+                <div class="text-sm" style="font-weight:600;margin-top:4px;">${esc(ask.question)}</div>
+              </div>
+              <button class="icon-btn xs" data-action="dismiss-coach-ask" data-ask-id="${esc(ask.id)}" title="Dismiss"><i data-lucide="x"></i></button>
+            </div>
+            ${hasOpts
+              ? `<div class="coach-ask-row">${ask.options.map((o) => `<button type="button" class="pill-btn sm" data-action="answer-coach-ask-opt" data-ask-id="${esc(ask.id)}" data-val="${o.value ?? ''}" data-lbl="${esc(o.label)}">${esc(o.label)}</button>`).join('')}</div>`
+              : `<div class="coach-ask-row"><input type="${ask.kind === 'body' ? 'number' : 'text'}" step="0.1" class="input" id="ask-input-${esc(ask.id)}" style="flex:1;padding:6px 9px;font-size:13px;" placeholder="${ask.kind === 'body' ? `Enter value (${esc(ask.unit || 'kg')})` : 'Type quick answer...'}" /><button type="button" class="btn btn-sm btn-primary" data-action="answer-coach-ask-input" data-ask-id="${esc(ask.id)}">Send</button></div>`}
+          </div>
+        `);
+      }
     }
 
     // 2. Optional Top Widgets — ALL with direct Edit (✎) & Hide (✕) controls
@@ -950,14 +1011,13 @@
       widgets.push(`
         <div class="anchor-widget">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-            <strong style="font-size:13.5px;display:flex;align-items:center;gap:6px;"><i data-lucide="compass" style="width:16px;height:16px;color:var(--accent);"></i>Daily 8-Min Anchor</strong>
+            <strong style="font-size:13.5px;display:flex;align-items:center;gap:6px;"><i data-lucide="compass" style="width:16px;height:16px;color:var(--accent);"></i>Pre-Workout Anchor (4 Min)</strong>
             <div class="widget-ctrl-group">
               <button class="pill-btn sm" data-action="log-anchor-as-sets">+ Log</button>
               <button class="icon-btn xs" data-action="hide-log-widget" data-widget="anchor" title="Hide Anchor Card"><i data-lucide="x"></i></button>
             </div>
           </div>
-          ${renderToggleRow('anchorMorning', 'Morning Reset')}
-          ${renderToggleRow('anchorPre', 'Pre-Workout Reset')}
+          ${renderToggleRow('anchorPre', 'Before Training')}
         </div>
       `);
     }
@@ -2812,6 +2872,82 @@
       case 'copy-ext-ai': if (AppState.lastExtract) await copyText(AppState.lastExtract.aiPrompt); break;
       case 'copy-ext-md': if (AppState.lastExtract) await copyText(AppState.lastExtract.markdown); break;
       // v5.0: Google Sheet Live Mirror
+      // v5.3: Finish-Modal Quick Pulse Pills & Coach Asks
+      case 'select-pulse-pill': {
+        const grp = el.closest('.pulse-group');
+        if (!grp) return;
+        const wasActive = el.classList.contains('active');
+        grp.querySelectorAll('.pulse-pill').forEach((b) => b.classList.remove('active'));
+        if (!wasActive) el.classList.add('active');
+        if (grp.getAttribute('data-pulse-target') === 'rpe') {
+          const hid = document.getElementById('finish-rpe-hidden');
+          if (hid) hid.value = wasActive ? '' : (el.getAttribute('data-val') || '');
+        }
+        break;
+      }
+      case 'answer-coach-ask-opt': {
+        const askId = el.getAttribute('data-ask-id');
+        const valRaw = el.getAttribute('data-val');
+        const lbl = el.getAttribute('data-lbl') || '';
+        const asks = await global.DB.getCoachAsks();
+        const ask = asks.find((a) => a.id === askId);
+        if (!ask) return;
+        const val = valRaw !== '' && valRaw !== null ? Number(valRaw) : null;
+        if (ask.kind === 'body' && ask.metricId && val !== null && !isNaN(val)) {
+          await global.DB.upsertBodyLog(ask.metricId, AppState.currentDate, val);
+        } else {
+          await global.DB.db.dayEntries.put({
+            id: global.DB.uid('de'),
+            date: AppState.currentDate,
+            threadId: ask.threadId || null,
+            kind: ask.threadId ? 'thread_log' : 'highlight',
+            value: isNaN(val) ? null : val,
+            text: `${lbl} — ${ask.question}`,
+            pinned: false,
+            audited: true,
+            createdAt: Date.now()
+          });
+        }
+        await global.DB.saveCoachAsks(asks.filter((a) => a.id !== askId));
+        await renderDailyLog();
+        toast(`Logged: ${lbl}`);
+        break;
+      }
+      case 'answer-coach-ask-input': {
+        const askId = el.getAttribute('data-ask-id');
+        const inp = document.getElementById(`ask-input-${askId}`);
+        const raw = (inp?.value || '').trim();
+        if (!raw) { toast('Enter a value first'); return; }
+        const asks = await global.DB.getCoachAsks();
+        const ask = asks.find((a) => a.id === askId);
+        if (!ask) return;
+        if (ask.kind === 'body' && ask.metricId) {
+          await global.DB.upsertBodyLog(ask.metricId, AppState.currentDate, Number(raw));
+        } else {
+          await global.DB.db.dayEntries.put({
+            id: global.DB.uid('de'),
+            date: AppState.currentDate,
+            threadId: ask.threadId || null,
+            kind: ask.threadId ? 'thread_log' : 'highlight',
+            value: null,
+            text: `${raw} — (${ask.question})`,
+            pinned: false,
+            audited: true,
+            createdAt: Date.now()
+          });
+        }
+        await global.DB.saveCoachAsks(asks.filter((a) => a.id !== askId));
+        await renderDailyLog();
+        toast('Answer logged for Coach');
+        break;
+      }
+      case 'dismiss-coach-ask': {
+        const askId = el.getAttribute('data-ask-id');
+        const asks = await global.DB.getCoachAsks();
+        await global.DB.saveCoachAsks(asks.filter((a) => a.id !== askId));
+        await renderDailyLog();
+        break;
+      }
       case 'save-sheets-mirror-config': {
         if (!global.SheetsMirror) return;
         global.SheetsMirror.saveConfig({
@@ -2947,8 +3083,9 @@
         });
         await global.DB.touchModified();
         closeModal();
-        await renderAnalyticsView();
-        toast(kind === 'raw_dump' ? 'Raw dump saved for AI audit' : 'Calendar entry saved');
+        if (AppState.view === 'log') await renderDailyLog();
+        else await renderAnalyticsView();
+        toast(kind === 'raw_dump' ? 'Raw dump saved for Coach audit' : 'Calendar entry saved');
         break;
       }
       case 'delete-day-entry': {

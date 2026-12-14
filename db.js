@@ -993,6 +993,7 @@
     await runV43Migrations();
     await runV5Migrations();
     await runV52Migrations();
+    await runV53Migrations();
     return getUIConfig();
   }
 
@@ -1405,6 +1406,119 @@
     return next;
   }
 
+
+  const DEFAULT_COACH_PROMPTS = [
+    {
+      id: 'cp_effort',
+      label: 'Workout Feel',
+      target: 'rpe',
+      enabled: true,
+      options: [
+        { label: 'Easy', value: 5 },
+        { label: 'Just Right', value: 7 },
+        { label: 'Tough', value: 8.5 },
+        { label: 'Draining', value: 9.5 }
+      ]
+    },
+    {
+      id: 'cp_lower_leg',
+      label: 'Lower Legs (Achilles / Shins)',
+      target: 'thread',
+      threadId: 'th_lower_leg',
+      enabled: true,
+      options: [
+        { label: 'Fresh', value: 1 },
+        { label: 'Mild', value: 3 },
+        { label: 'Sore', value: 5 },
+        { label: 'Painful', value: 7 }
+      ]
+    },
+    {
+      id: 'cp_upper',
+      label: 'Upper / Shoulders',
+      target: 'thread',
+      threadId: 'th_upper_doms',
+      enabled: true,
+      options: [
+        { label: 'Fresh', value: 1 },
+        { label: 'Mild', value: 3 },
+        { label: 'Sore', value: 5 },
+        { label: 'Pinchy', value: 7 }
+      ]
+    }
+  ];
+
+  const DEFAULT_COACH_CHECKPOINTS = {
+    updatedAt: null,
+    nextWeeklyReview: '2026-12-15',
+    nextBenchmarkTest: '2026-12-20',
+    benchmarkFocus: 'Pull-Up max clean reps (+5kg @ 2 RIR) & 5s Right Short-Foot check',
+    nextMonthlyReview: '2027-01-10',
+    monthlyFocus: 'Neck Iso -> Bed-Edge Curls graduation, Phase 1 milestones & routine prune',
+    activeTimers: [
+      { id: 'tm_neck', label: 'Neck Isometrics -> Bed-Edge Curls', startedDate: '2026-12-14', targetWeeks: 4, note: 'Graduate after 4 clean weeks (Mon/Thu)' }
+    ]
+  };
+
+  async function getCoachPrompts() {
+    const rec = await db.meta.get('coachPrompts');
+    return Array.isArray(rec?.value) ? rec.value : DEFAULT_COACH_PROMPTS;
+  }
+
+  async function saveCoachPrompts(prompts) {
+    const arr = Array.isArray(prompts) ? prompts : DEFAULT_COACH_PROMPTS;
+    await db.meta.put({ key: 'coachPrompts', value: arr });
+    await touchModified();
+    return arr;
+  }
+
+  async function getCoachAsks() {
+    const rec = await db.meta.get('coachAsks');
+    return Array.isArray(rec?.value) ? rec.value : [];
+  }
+
+  async function saveCoachAsks(asks) {
+    const arr = Array.isArray(asks) ? asks : [];
+    await db.meta.put({ key: 'coachAsks', value: arr });
+    await touchModified();
+    return arr;
+  }
+
+  async function getCoachCheckpoints() {
+    const rec = await db.meta.get('coachCheckpoints');
+    return rec?.value ? { ...DEFAULT_COACH_CHECKPOINTS, ...rec.value } : { ...DEFAULT_COACH_CHECKPOINTS };
+  }
+
+  async function saveCoachCheckpoints(patch) {
+    const cur = await getCoachCheckpoints();
+    const next = { ...cur, ...patch, updatedAt: new Date().toISOString() };
+    await db.meta.put({ key: 'coachCheckpoints', value: next });
+    await touchModified();
+    return next;
+  }
+
+  async function runV53Migrations() {
+    const done = await db.meta.get('migrated_v53');
+    if (done) return;
+
+    const existingPrompts = await db.meta.get('coachPrompts');
+    if (!existingPrompts) {
+      await db.meta.put({ key: 'coachPrompts', value: DEFAULT_COACH_PROMPTS });
+    }
+    const existingCp = await db.meta.get('coachCheckpoints');
+    if (!existingCp) {
+      await db.meta.put({ key: 'coachCheckpoints', value: DEFAULT_COACH_CHECKPOINTS });
+    }
+    const cfgRec = await db.meta.get('uiConfig');
+    if (cfgRec && cfgRec.value) {
+      cfgRec.value.showPhaseWidget = false;
+      cfgRec.value.showMatchBanner = false;
+      await db.meta.put(cfgRec);
+    }
+    await db.meta.put({ key: 'migrated_v53', value: true });
+    await touchModified();
+  }
+
   async function touchModified() {
     const now = Date.now();
     await db.meta.put({ key: 'lastModified', value: now });
@@ -1676,6 +1790,12 @@
     saveCoachMemory,
     deleteEquipmentClean,
     deleteThreadClean,
-    syncAnchorPillSet
+    syncAnchorPillSet,
+    getCoachPrompts,
+    saveCoachPrompts,
+    getCoachAsks,
+    saveCoachAsks,
+    getCoachCheckpoints,
+    saveCoachCheckpoints
   };
 })(window);

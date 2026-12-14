@@ -1559,3 +1559,59 @@ body.live-mode-active .fab-cluster {
   background: rgba(168, 85, 247, 0.18);
   color: #C084FC;
 }
+
+/* ==========================================================================
+   V5.3 UPGRADES: Coach Asks Strip & Finish-Modal Quick Pulse Pills
+   ========================================================================== */
+.coach-ask-card {
+  background: linear-gradient(135deg, rgba(168, 85, 247, 0.14), rgba(30, 41, 59, 0.96));
+  border: 1px solid rgba(168, 85, 247, 0.42);
+  border-radius: var(--radius-md);
+  padding: 10px 12px;
+  margin: 0;
+}
+
+.coach-ask-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+  align-items: center;
+}
+
+.pulse-group {
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  padding: 9px 10px;
+  margin-bottom: 10px;
+}
+
+.pulse-pills-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.pulse-pill {
+  flex: 1 1 auto;
+  min-width: 68px;
+  text-align: center;
+  padding: 6px 8px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+
+.pulse-pill.active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
