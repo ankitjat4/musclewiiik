@@ -1,5 +1,5 @@
-// KineticOS SW v5.4.0
-const CACHE_NAME = 'kineticos-v5.4.0';
+// KineticOS SW v5.4.1
+const CACHE_NAME = 'kineticos-v5.4.1';
 const LOCAL_ASSETS = [
   './',
   './index.html',
@@ -68,16 +68,14 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
+  // Network-first for local app assets so updates never mix old & new JS versions; falls back to cache offline
   event.respondWith(
-    caches.match(req).then((cached) => {
-      const networkFetch = fetch(req).then((res) => {
-        if (res && res.status === 200) {
-          const copy = res.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(req, copy));
-        }
-        return res;
-      }).catch(() => cached);
-      return cached || networkFetch;
-    })
+    fetch(req).then((res) => {
+      if (res && res.status === 200) {
+        const copy = res.clone();
+        caches.open(CACHE_NAME).then((cache) => cache.put(req, copy));
+      }
+      return res;
+    }).catch(() => caches.match(req))
   );
 });

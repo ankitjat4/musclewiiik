@@ -1569,9 +1569,15 @@
     return saveLifestyleRoutines(cur.filter((r) => r.id !== id));
   }
 
+  let _batchDepth = 0;
+  function setBatchMode(active) {
+    _batchDepth = active ? (_batchDepth + 1) : Math.max(0, _batchDepth - 1);
+  }
+
   async function touchModified() {
     const now = Date.now();
     await db.meta.put({ key: 'lastModified', value: now });
+    if (_batchDepth > 0) return now;
     if (global.SyncEngine && typeof global.SyncEngine.schedulePush === 'function') {
       global.SyncEngine.schedulePush();
     }
@@ -1674,7 +1680,8 @@
 
     const esc = (v) => {
       if (v === null || v === undefined) return '';
-      const s = String(v);
+      let s = String(v);
+      if (typeof v === 'string' && /^[=+\-@]/.test(s.trimStart())) s = "'" + s;
       return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
     };
 
@@ -1820,6 +1827,7 @@
     DEFAULT_UI_CONFIG,
     init,
     touchModified,
+    setBatchMode,
     getUIConfig,
     saveUIConfig,
     exportAllJSON,

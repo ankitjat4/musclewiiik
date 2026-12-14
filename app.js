@@ -74,6 +74,22 @@
     .replace(/&/g, '&amp;').replace(/</g, '&lt;')
     .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
+  const safeHex = (color, fallback = '#14B8A6') =>
+    /^#[0-9a-fA-F]{3,8}$/.test(String(color || '').trim()) ? String(color).trim() : fallback;
+
+  const safeMediaUrl = (url) => {
+    const u = String(url || '').trim();
+    return /^https?:\/\//i.test(u) ? u : '';
+  };
+
+  const _inFlightLocks = new Set();
+  async function withLock(key, fn) {
+    if (_inFlightLocks.has(key)) return;
+    _inFlightLocks.add(key);
+    try { return await fn(); }
+    finally { _inFlightLocks.delete(key); }
+  }
+
   function toast(msg, duration = 2800, undoFn = null) {
     const stack = document.getElementById('toast-container');
     if (!stack) return;
@@ -360,6 +376,9 @@
   }
 
   async function startActiveWorkout(name = 'Freestyle Workout', existingSession = null, opts = {}) {
+    if (AppState.activeWorkout.running && (!existingSession || existingSession.id !== AppState.activeWorkout.sessionId)) {
+      if (!confirm(`"${AppState.activeWorkout.name}" is still running. Replace it with "${existingSession?.name || name}"?`)) return;
+    }
     const isReopen = Boolean(existingSession && existingSession.endedAt);
     AppState.activeWorkout = {
       running: true,
@@ -467,6 +486,7 @@
   }
 
   async function confirmFinishWorkout() {
+    return withLock('finish-workout', async () => {
     const form = document.getElementById('finish-session-form');
     if (!form) return;
     const fd = new FormData(form);
@@ -479,6 +499,7 @@
     if (adjustOpen) {
       startedAt = timeInputToTs(date, fd.get('startTime'));
       endedAt = timeInputToTs(date, fd.get('endTime'));
+      if (endedAt < startedAt) endedAt += 86400000; // Crossing midnight
     }
     const durationSec = Math.max(60, Math.round((endedAt - startedAt) / 1000));
 
@@ -548,6 +569,7 @@
     closeModal();
     await renderDailyLog();
     toast('Workout session locked & saved!');
+    });
   }
 
   setInterval(() => {
@@ -824,7 +846,7 @@
         <article class="exercise-card" id="ex-card-${exId}">
           <div class="ex-card-header">
             <div class="ex-title-block" data-action="open-dossier-card" data-ex-id="${exId}">
-              <span class="cat-dot" style="background:${cat ? cat.color : '#14B8A6'}"></span>
+              <span class="cat-dot" style="background:${safeHex(cat?.color)}"></span>
               <span class="ex-name">${esc(ex.name)}</span>
             </div>
             <div class="ex-card-actions">
@@ -1171,7 +1193,7 @@
 
       navItemsHTML.push(`
         <button class="nav-item" style="width:100%;" data-action="scroll-to-ex" data-ex-id="${exId}">
-          <span class="cat-dot" style="background:${cat ? cat.color : '#14B8A6'}"></span>
+          <span class="cat-dot" style="background:${safeHex(cat?.color)}"></span>
           <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(ex.name)}</span>
           <span class="badge mono">${doneCount}/${exSets.length}</span>
         </button>
@@ -1204,7 +1226,7 @@
         <article class="exercise-card ${ssGroup ? 'superset-grouped' : ''}" id="ex-card-${exId}">
           <div class="ex-card-header">
             <div class="ex-title-block" data-action="inspect-exercise" data-ex-id="${exId}">
-              <span class="cat-dot" style="background:${cat ? cat.color : '#14B8A6'}"></span>
+              <span class="cat-dot" style="background:${safeHex(cat?.color)}"></span>
               <span class="ex-name">${esc(ex.name)}</span>
               ${ssGroup ? `<span class="badge" style="color:var(--purple);">SS ${esc(ssGroup)}</span>` : ''}
             </div>
@@ -1411,9 +1433,11 @@
       return `<div style="position:relative;padding-bottom:56.25%;height:0;overflow:hidden;border-radius:10px;margin-bottom:12px;background:#000;"><iframe src="https://www.youtube-nocookie.com/embed/${ytId}" style="position:absolute;top:0;left:0;width:100%;height:100%;border:0;" allowfullscreen loading="lazy"></iframe></div>`;
     }
     if (ex.media.type === 'url' && ex.media.value) {
-      return /\.(mp4|webm|mov)(\?|$)/i.test(ex.media.value)
-        ? `<video src="${esc(ex.media.value)}" controls playsinline style="width:100%;max-height:240px;border-radius:10px;margin-bottom:12px;background:#000;"></video>`
-        : `<img src="${esc(ex.media.value)}" alt="${esc(ex.name)}" style="width:100%;max-height:240px;object-fit:contain;border-radius:10px;margin-bottom:12px;background:#0B1220;" />`;
+      const cleanUrl = safeMediaUrl(ex.media.value);
+      if (!cleanUrl) return '';
+      return /\.(mp4|webm|mov)(\?|$)/i.test(cleanUrl)
+        ? `<video src="${esc(cleanUrl)}" controls playsinline style="width:100%;max-height:240px;border-radius:10px;margin-bottom:12px;background:#000;"></video>`
+        : `<img src="${esc(cleanUrl)}" alt="${esc(ex.name)}" style="width:100%;max-height:240px;object-fit:contain;border-radius:10px;margin-bottom:12px;background:#0B1220;" />`;
     }
     if (ex.media.type === 'blob' && ex.media.blobId) {
       const rec = await global.DB.db.mediaBlobs.get(ex.media.blobId);
@@ -1778,7 +1802,7 @@
             return `
               <div class="card ex-db-item ${isHidden ? 'hidden' : ''}" data-search="${esc(searchBlob)}" style="padding:10px 12px;margin-bottom:8px;display:flex;align-items:center;justify-content:space-between;gap:8px;">
                 <div style="min-width:0;flex:1;cursor:pointer;" data-action="open-dossier-card" data-ex-id="${ex.id}">
-                  <div style="display:flex;align-items:center;gap:6px;"><span class="cat-dot" style="background:${cat ? cat.color : '#14B8A6'}"></span><strong>${esc(ex.name)}</strong>${ex.isFavorite ? '<span style="color:var(--amber);">★</span>' : ''}</div>
+                  <div style="display:flex;align-items:center;gap:6px;"><span class="cat-dot" style="background:${safeHex(cat?.color)}"></span><strong>${esc(ex.name)}</strong>${ex.isFavorite ? '<span style="color:var(--amber);">★</span>' : ''}</div>
                   <div class="text-xs muted">${esc(cat ? cat.name : '')} · Rest ${ex.defaultRestSec || 15}s ${ex.lastUsed ? `· Last: ${ex.lastUsed}` : ''}</div>
                 </div>
                 <div style="display:flex;gap:4px;">
@@ -2279,8 +2303,8 @@
       </div>
 
       <div class="card">
-        <div class="card-header"><h3 class="card-title"><i data-lucide="terminal"></i> Inbound: AI Command Console (APP_PATCH v4)</h3><button class="btn btn-sm btn-ghost" data-action="ai-load-sample">Load Sample</button></div>
-        <textarea id="ai-patch-input" class="textarea mono text-xs" style="min-height:130px;" placeholder='Paste {"schema": "kineticos-patch-v4", "ops": [...]} here...'></textarea>
+        <div class="card-header"><h3 class="card-title"><i data-lucide="terminal"></i> Inbound: AI Command Console (APP_PATCH v5)</h3><button class="btn btn-sm btn-ghost" data-action="ai-load-sample">Load Sample</button></div>
+        <textarea id="ai-patch-input" class="textarea mono text-xs" style="min-height:130px;" placeholder='Paste {"schema": "kineticos-patch-v5", "ops": [...]} here...'></textarea>
         <div style="display:flex;gap:8px;margin-top:10px;">
           <button class="btn btn-secondary" data-action="ai-preview-patch">Validate & Preview Diff</button>
           <button class="btn btn-primary hidden" id="btn-ai-apply-patch" data-action="ai-apply-patch">Apply Patch</button>
@@ -2353,7 +2377,7 @@
           <button class="btn btn-sm btn-primary" data-action="save-sheets-mirror-config">Save & Test Ping</button>
           <button class="btn btn-sm btn-secondary" data-action="push-sheets-mirror-now">Push Full Mirror Now</button>
         </div>
-        <div class="text-xs mono" style="padding:8px 10px;border-radius:8px;background:var(--bg-input);color:${mirrorCfg.lastError ? 'var(--danger)' : 'var(--text-secondary)'};">${mirrorCfg.lastError ? `Error: ${esc(mirrorCfg.lastError)}` : (mirrorCfg.lastSyncedAt ? `Mirrored ${mirrorCfg.lastTabsCount || 10} tabs: ${new Date(mirrorCfg.lastSyncedAt).toLocaleString()}` : 'Not mirrored yet.')}</div>
+        <div class="text-xs mono" style="padding:8px 10px;border-radius:8px;background:var(--bg-input);color:${mirrorCfg.lastError ? 'var(--danger)' : 'var(--text-secondary)'};">${mirrorCfg.lastError ? `Error: ${esc(mirrorCfg.lastError)}` : (mirrorCfg.lastSyncedAt ? `Mirrored ${mirrorCfg.lastTabsCount || 11} tabs: ${new Date(mirrorCfg.lastSyncedAt).toLocaleString()}` : 'Not mirrored yet.')}</div>
       </div>
 
       <div class="card">
@@ -2471,7 +2495,7 @@
 
       // Quick Athletic Activity
       case 'open-quick-activity': await openQuickActivityModal(); break;
-      case 'save-quick-activity': await saveQuickActivityFromModal(); break;
+      case 'save-quick-activity': await withLock('save-qa', saveQuickActivityFromModal); break;
 
       // Locked Collapsible Session Card Controls
       case 'toggle-session-expand': {
@@ -2816,7 +2840,7 @@
         break;
       }
       case 'toggle-modal-chip': el.classList.toggle('active'); break;
-      case 'save-set-form': await saveSetFromModal(); break;
+      case 'save-set-form': await withLock('save-set', saveSetFromModal); break;
       case 'delete-set': { const id = el.getAttribute('data-set-id'), b = await global.DB.db.sets.get(id); await global.DB.db.sets.delete(id); await global.DB.touchModified(); closeModal(); await renderDailyLog(); if (b) toast('Set deleted', 5500, async () => { await global.DB.db.sets.put(b); await global.DB.touchModified(); await renderDailyLog(); }); break; }
 
       // Exercise Card & Day Actions
@@ -2945,7 +2969,14 @@
         const ask = asks.find((a) => a.id === askId);
         if (!ask) return;
         if (ask.kind === 'body' && ask.metricId) {
-          await global.DB.upsertBodyLog(ask.metricId, AppState.currentDate, Number(raw));
+          const parsedNum = parseFloat(raw.replace(/[^0-9.\-]/g, ''));
+          if (isNaN(parsedNum)) { toast('Enter a valid number (e.g. 74)'); return; }
+          try {
+            await global.DB.upsertBodyLog(ask.metricId, AppState.currentDate, parsedNum);
+          } catch (err) {
+            toast(`Could not save: ${err.message}`, 4000);
+            return;
+          }
         } else {
           await global.DB.db.dayEntries.put({
             id: global.DB.uid('de'),
@@ -3016,7 +3047,7 @@
       }
       case 'push-sheets-mirror-now': {
         if (!global.SheetsMirror) return;
-        toast('Pushing all 10 tabs to Google Sheet...');
+        toast('Pushing all 11 tabs to Google Sheet...');
         const res = await global.SheetsMirror.pushNow();
         await renderSettingsView();
         toast(res.ok ? `Mirrored ${res.updated.length} tabs to Google Sheet!` : `Mirror error: ${res.error}`, 5000);
@@ -3136,6 +3167,7 @@
         await global.DB.touchModified();
         closeModal();
         if (AppState.view === 'log') await renderDailyLog();
+        else if (AppState.view === 'ai') await renderAIView();
         else await renderAnalyticsView();
         toast(kind === 'raw_dump' ? 'Raw dump saved for Coach audit' : 'Calendar entry saved');
         break;
@@ -3276,7 +3308,23 @@
         } catch (err) { AppState.pendingPatch = null; applyBtn.classList.add('hidden'); box.innerHTML = `<div class="badge badge-danger">${esc(err.message)}</div>`; }
         break;
       }
-      case 'ai-apply-patch': { if (!AppState.pendingPatch) return; const res = await global.AIBridge.applyPatch(AppState.pendingPatch); AppState.pendingPatch = null; const ta = document.getElementById('ai-patch-input'); if (ta) ta.value = ''; applyUIConfig(await global.DB.getUIConfig()); toast(`Applied ${res.appliedCount} changes`); await renderAIView(); break; }
+      case 'ai-apply-patch': {
+        await withLock('ai-apply-patch', async () => {
+          if (!AppState.pendingPatch) return;
+          try {
+            const res = await global.AIBridge.applyPatch(AppState.pendingPatch);
+            AppState.pendingPatch = null;
+            const ta = document.getElementById('ai-patch-input');
+            if (ta) ta.value = '';
+            applyUIConfig(await global.DB.getUIConfig());
+            toast(`Applied ${res.appliedCount} changes`);
+            await renderAIView();
+          } catch (err) {
+            toast(err.message || 'Patch failed', 5000);
+          }
+        });
+        break;
+      }
       case 'restore-snapshot': if (!confirm('Restore this snapshot?')) return; await global.DB.restoreSnapshot(el.getAttribute('data-snap-id')); applyUIConfig(await global.DB.getUIConfig()); toast('Snapshot restored'); await renderAIView(); break;
       case 'delete-snapshot': await global.DB.deleteSnapshot(el.getAttribute('data-snap-id')); await renderAIView(); break;
       case 'clear-all-snapshots': if (!confirm('Delete all safety snapshots?')) return; await global.DB.clearSnapshots(); await renderAIView(); break;

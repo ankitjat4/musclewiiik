@@ -113,8 +113,19 @@
       }
     } catch {}
 
-    // Compute deterministic Coach_Alerts sensors (raw facts for AI reasoning, never rigid rules)
-    const isoAgo = (days) => new Date(Date.now() - days * 86400000).toISOString().slice(0, 10);
+    // Local-timezone date helper (avoids UTC/IST midnight drift between 12:00 AM and 5:30 AM IST)
+    const isoAgo = (days) => {
+      const d = new Date();
+      d.setDate(d.getDate() - days);
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    };
+
+    // Guard against Google Sheets formula injection on text cells starting with =, +, -, @
+    const safeCell = (val) => {
+      if (typeof val === 'string' && /^[=+\-@]/.test(val.trimStart())) return "'" + val;
+      return val;
+    };
+    const sanitizeTab = (rows) => rows.map((row, rIdx) => (rIdx === 0 ? row : row.map(safeCell)));
     const iso3 = isoAgo(3), iso7Ago = isoAgo(7), iso14Ago = isoAgo(14), iso21Ago = isoAgo(21), iso30Ago = isoAgo(30), iso90Ago = isoAgo(90);
 
     const completedSets = sets
@@ -134,8 +145,9 @@
 
     // Sensor 2: Progression Ready (2+ recent working sessions with Clean tag or >=2 RIR)
     const progReady = [];
+    const strengthCats = new Set(['cat_upper', 'cat_lower', 'cat_aesthetics']);
     for (const ex of exercises) {
-      if (ex.categoryId === 'cat_anchor' || ex.categoryId === 'cat_sport') continue;
+      if (!strengthCats.has(ex.categoryId)) continue;
       const exWork = completedSets.filter((s) => s.exerciseId === ex.id && s.setType !== 'W' && s.date >= iso21Ago && (s.weight != null || s.reps != null));
       const dates = [...new Set(exWork.map((s) => s.date))].sort().reverse();
       if (dates.length < 2) continue;
@@ -201,7 +213,7 @@
     const tabDashboard = [
       ['Field', 'Value', 'Updated_At'],
       ['Last_Sync', nowIso, nowIso],
-      ['App_Version', 'v5.4.0', nowIso],
+      ['App_Version', 'v5.4.1', nowIso],
       ['Today_Date', today, nowIso],
       ['Logs_Sets_Window', `Rolling 90 days (since ${iso90Ago})`, nowIso],
       ['Alert_Plan_Runway', runwayStr, nowIso],
@@ -393,10 +405,8 @@
     ];
 
     // 9. Progress_&_Charts (Category Volume, Anatomical Heatmap 7d/30d, PRs, L/R Symmetry, Weekly Volume)
-    const d7 = new Date(); d7.setDate(d7.getDate() - 7);
-    const d30 = new Date(); d30.setDate(d30.getDate() - 30);
-    const iso7 = d7.toISOString().slice(0, 10);
-    const iso30 = d30.toISOString().slice(0, 10);
+    const iso7 = isoAgo(7);
+    const iso30 = isoAgo(30);
 
     const catStats = {};
     const anatLoad = {};
@@ -502,17 +512,17 @@
     ];
 
     return {
-      'Dashboard_&_State': tabDashboard,
-      'Logs_Sets': tabSets,
-      'Logs_Sessions': tabSessions,
-      'Upcoming_Plans': tabPlans,
-      'Calendar_Threads': tabCalendar,
-      'Routines': tabRoutines,
-      'Exercises_&_Cats': tabExCats,
-      'Body_&_Goals': tabBodyGoals,
-      'Progress_&_Charts': tabProgress,
-      'Gear_Phases_Match': tabGear,
-      'Lifestyle_Routines': tabLifestyle
+      'Dashboard_&_State': sanitizeTab(tabDashboard),
+      'Logs_Sets': sanitizeTab(tabSets),
+      'Logs_Sessions': sanitizeTab(tabSessions),
+      'Upcoming_Plans': sanitizeTab(tabPlans),
+      'Calendar_Threads': sanitizeTab(tabCalendar),
+      'Routines': sanitizeTab(tabRoutines),
+      'Exercises_&_Cats': sanitizeTab(tabExCats),
+      'Body_&_Goals': sanitizeTab(tabBodyGoals),
+      'Progress_&_Charts': sanitizeTab(tabProgress),
+      'Gear_Phases_Match': sanitizeTab(tabGear),
+      'Lifestyle_Routines': sanitizeTab(tabLifestyle)
     };
   }
 
